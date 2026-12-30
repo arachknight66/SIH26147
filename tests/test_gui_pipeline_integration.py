@@ -112,3 +112,48 @@ def test_gui_negative_paths_dab(tmp_path):
     
     assert "NOT_ATTEMPTED" in sync_html, "Sync should be NOT_ATTEMPTED for OFDM"
     assert "NOT_ATTEMPTED" in fec_html, "FEC should be NOT_ATTEMPTED for OFDM"
+
+def test_gui_confirms_frames_with_a_marker_typed_by_the_user(tmp_path):
+    from scipy.io import wavfile
+    from signal_analysis.gui import FrameProfileDialog
+    from tests.test_mapping import _framed_bits, _recording
+
+    app = setup_app()
+    rng = np.random.default_rng(11)
+    marker = np.unpackbits(np.frombuffer(bytes.fromhex("EB90"), np.uint8))
+    samples = _recording("QPSK", _framed_bits(rng, marker=marker), 2.5, rng).samples
+    path = tmp_path / "framed.wav"
+    wavfile.write(path, 10000, np.column_stack([samples.real, samples.imag]).astype(np.float32) / 4)
+    window = MainWindow()
+
+    def fill(dialog):
+        dialog.header_combo.setCurrentText(dialog.OWN_MARKER)
+        dialog.header_hex_edit.setText("EB90")
+        dialog.payload_bytes_edit.setText("60")
+        dialog.crc_combo.setCurrentText("CRC-16/CCITT-FALSE")
+        return 1
+
+    with patch.object(FrameProfileDialog, "exec", fill):
+        window.configure_frame_profile()
+    with patch("signal_analysis.gui.QMessageBox", create=True), patch.object(window, "update_plots"):
+        window.open_file(str(path), force_stereo_iq=True)
+        wait_for_analysis(app, window, timeout_s=60.0)
+    assert "CONFIRMED" in window.sidebar.framing_text.text()
+    assert "<b>Valid Frames:</b> 12" in window.sidebar.framing_text.text()
+    assert "PHASE_RESOLVED_BY_FRAMES" in window.sidebar.meta_text.text()
+    assert "VERIFIED" in window.sidebar.sync_text.text()
+
+    with patch.object(FrameProfileDialog, "exec", lambda dialog: dialog.CLEARED):
+        window.configure_frame_profile()
+    assert "frame_profiles" not in window._selected_pipeline_config()
+
+
+def test_satellite_profile_offers_the_scrambler_setting():
+    setup_app()
+    window = MainWindow()
+    window.fec_profile.setCurrentIndex(window.fec_profile.findData("CCSDS_RS_255_223"))
+    assert window._selected_pipeline_config() == {"fec_profile": "CCSDS_RS_255_223", "ccsds": {"scrambled": None}}
+    window.scrambler.setCurrentIndex(2)
+    assert window._selected_pipeline_config()["ccsds"] == {"scrambled": False}
+    window.fec_profile.setCurrentIndex(0)
+    assert "ccsds" not in window._selected_pipeline_config()

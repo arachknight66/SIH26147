@@ -2,22 +2,23 @@
   "schema_version": 1,
   "captures": {
     "zenodo-13371136-intelsat37e-gr4-packet-modem": {
-      "family": "UNKNOWN",
-      "exact_label": "UNKNOWN: packet-modem waveform not independently labeled by the source record",
+      "family": "PSK",
+      "exact_label": "QPSK",
       "symbol_rate": {
-        "value": null,
+        "value": 125.0,
         "unit": "symbols/s",
-        "status": "UNKNOWN",
-        "method": "Zenodo record 13371136 metadata does not provide an independently verified symbol rate"
+        "status": "KNOWN",
+        "method": "Stated by the transmitter's author (https://destevez.net/?p=18578). Checked on 2026-12-29: the envelope spectrum has its strongest line at 125.03 Hz."
       },
       "snr": {
-        "value": null,
-        "unit": "dB",
-        "status": "UNKNOWN",
-        "method": "Zenodo record 13371136 metadata does not provide an independently measured SNR"
+        "value": 9.5,
+        "unit": "dB Es/N0",
+        "status": "MEASURED_INDEPENDENTLY",
+        "method": "Approximate value reported by the author during the test (https://destevez.net/?p=18578)."
       },
+      "modulation_evidence": "Described by the author as a QPSK packet modem (https://destevez.net/?p=18578). Checked on 2026-12-29 over 150 blocks: the fourth-power phase statistic is 0.51 against 0.38 for noise, while the second- and eighth-power statistics match noise. The carrier wanders by tens of Hz during the recording.",
       "fec_interleaver_profile": null,
-      "supported_by_engine": false
+      "supported_by_engine": true
     }
   }
 }

@@ -1,0 +1,233 @@
+{
+  "signals": "make_recipe(\"generated\", label, index) for index 1200000 to 1200029, all supported types except GMSK and GFSK; outside both dataset halves and never used for tuning",
+  "receiver_input": "true signal type, symbol rate from the analyzer",
+  "measure": "share of signals with under 1% wrong bits",
+  "before": {
+    "at_or_above_15_db": {
+      "n": 230,
+      "below_1_percent": 0.5
+    },
+    "where_ideal_is_below_0.1_percent": {
+      "n": 181,
+      "below_1_percent": 0.4475
+    },
+    "by_label": {
+      "16-QAM": {
+        "n": 16,
+        "below_1_percent": 0.3125
+      },
+      "2-FSK": {
+        "n": 19,
+        "below_1_percent": 1.0
+      },
+      "256-QAM": {
+        "n": 17,
+        "below_1_percent": 0.0
+      },
+      "4-FSK": {
+        "n": 10,
+        "below_1_percent": 1.0
+      },
+      "64-QAM": {
+        "n": 18,
+        "below_1_percent": 0.1667
+      },
+      "8-FSK": {
+        "n": 22,
+        "below_1_percent": 0.2273
+      },
+      "8PSK": {
+        "n": 17,
+        "below_1_percent": 0.0
+      },
+      "BPSK": {
+        "n": 16,
+        "below_1_percent": 0.5625
+      },
+      "DBPSK": {
+        "n": 16,
+        "below_1_percent": 1.0
+      },
+      "DQPSK": {
+        "n": 22,
+        "below_1_percent": 0.9545
+      },
+      "MSK": {
+        "n": 20,
+        "below_1_percent": 0.95
+      },
+      "OQPSK": {
+        "n": 18,
+        "below_1_percent": 0.1111
+      },
+      "QPSK": {
+        "n": 19,
+        "below_1_percent": 0.3158
+      }
+    },
+    "by_pulse": {
+      "cpm": {
+        "n": 71,
+        "below_1_percent": 0.7465
+      },
+      "rc": {
+        "n": 15,
+        "below_1_percent": 0.4667
+      },
+      "rect": {
+        "n": 20,
+        "below_1_percent": 0.25
+      },
+      "rrc": {
+        "n": 124,
+        "below_1_percent": 0.4032
+      }
+    },
+    "by_condition": {
+      "channel": {
+        "n": 75,
+        "below_1_percent": 0.32
+      },
+      "clean": {
+        "n": 79,
+        "below_1_percent": 0.6582
+      },
+      "oscillator": {
+        "n": 76,
+        "below_1_percent": 0.5132
+      }
+    },
+    "by_length": {
+      "16384": {
+        "n": 85,
+        "below_1_percent": 0.5529
+      },
+      "4096": {
+        "n": 101,
+        "below_1_percent": 0.5248
+      },
+      "65536": {
+        "n": 44,
+        "below_1_percent": 0.3409
+      }
+    },
+    "locked_but_above_10_percent_wrong": {
+      "n": 247,
+      "value": 0.5223
+    }
+  },
+  "after": {
+    "at_or_above_15_db": {
+      "n": 230,
+      "below_1_percent": 0.8696
+    },
+    "where_ideal_is_below_0.1_percent": {
+      "n": 181,
+      "below_1_percent": 0.9171
+    },
+    "by_label": {
+      "16-QAM": {
+        "n": 16,
+        "below_1_percent": 1.0
+      },
+      "2-FSK": {
+        "n": 19,
+        "below_1_percent": 1.0
+      },
+      "256-QAM": {
+        "n": 17,
+        "below_1_percent": 0.1176
+      },
+      "4-FSK": {
+        "n": 10,
+        "below_1_percent": 1.0
+      },
+      "64-QAM": {
+        "n": 18,
+        "below_1_percent": 0.4444
+      },
+      "8-FSK": {
+        "n": 22,
+        "below_1_percent": 0.9545
+      },
+      "8PSK": {
+        "n": 17,
+        "below_1_percent": 0.8824
+      },
+      "BPSK": {
+        "n": 16,
+        "below_1_percent": 1.0
+      },
+      "DBPSK": {
+        "n": 16,
+        "below_1_percent": 1.0
+      },
+      "DQPSK": {
+        "n": 22,
+        "below_1_percent": 1.0
+      },
+      "MSK": {
+        "n": 20,
+        "below_1_percent": 1.0
+      },
+      "OQPSK": {
+        "n": 18,
+        "below_1_percent": 0.8889
+      },
+      "QPSK": {
+        "n": 19,
+        "below_1_percent": 1.0
+      }
+    },
+    "by_pulse": {
+      "cpm": {
+        "n": 71,
+        "below_1_percent": 0.9859
+      },
+      "rc": {
+        "n": 15,
+        "below_1_percent": 0.8
+      },
+      "rect": {
+        "n": 20,
+        "below_1_percent": 0.6
+      },
+      "rrc": {
+        "n": 124,
+        "below_1_percent": 0.8548
+      }
+    },
+    "by_condition": {
+      "channel": {
+        "n": 75,
+        "below_1_percent": 0.88
+      },
+      "clean": {
+        "n": 79,
+        "below_1_percent": 0.8481
+      },
+      "oscillator": {
+        "n": 76,
+        "below_1_percent": 0.8816
+      }
+    },
+    "by_length": {
+      "16384": {
+        "n": 85,
+        "below_1_percent": 0.8588
+      },
+      "4096": {
+        "n": 101,
+        "below_1_percent": 0.8713
+      },
+      "65536": {
+        "n": 44,
+        "below_1_percent": 0.8864
+      }
+    },
+    "locked_but_above_10_percent_wrong": {
+      "n": 290,
+      "value": 0.0207
+    }
+  }
+}

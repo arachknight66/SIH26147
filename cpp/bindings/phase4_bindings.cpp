@@ -40,5 +40,10 @@ void bind_phase4(py::module_& module) {
         .def("process", [](ReceiverSession& session, const py::array& input) { const auto samples = complex_span(input); py::gil_scoped_release release; return session.process(samples); })
         .def("flush", [](ReceiverSession& session) { py::gil_scoped_release release; return session.flush(); })
         .def("reset", &ReceiverSession::reset).def_property_readonly("buffered_samples", &ReceiverSession::buffered_samples);
+    module.def("constellation_map", [](const std::string& modulation) {
+        auto map = constellation_map(modulation);
+        if (map.points.empty()) throw py::value_error("no PSK or QAM constellation is named " + modulation);
+        return py::make_tuple(std::move(map.points), std::move(map.bits));
+    }, py::arg("modulation"));
     module.def("demodulate", [](const py::array& input, const ReceiverConfig& config) { const auto samples = complex_span(input); py::gil_scoped_release release; return demodulate(samples, config); }, py::arg("samples"), py::arg("config"));
 }

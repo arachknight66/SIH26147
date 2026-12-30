@@ -95,6 +95,8 @@ class ModulationHypothesis:
     candidate_parameters: CandidateParameters
     evidence: Dict[str, float]
     contradictions: List[str]
+    # Chance that this is the right type, for the best-ranked one only. The score just ranks.
+    confidence: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -158,6 +160,9 @@ class FECDecodeResult:
     codec_name: str
     pre_correction_metric: float  # e.g. syndrome weight or path metric margin
     diagnostics: List[Diagnostic]
+    # Frames that the code itself proves, all of one length, one after another in decoded_bits.
+    verified_frames: int = 0
+    frame_offsets: Tuple[int, ...] = ()  # first received bit of each of those frames
 
 class PipelineStageStatus(Enum):
     COMPLETED = "COMPLETED"
@@ -196,6 +201,7 @@ class FrameStructure:
     payload_length_bits: Optional[int]
     crc_candidate: Optional[CRCMatch]
     status: HypothesisStatus
+    payload: Optional[np.ndarray] = None  # verified payload bits, with any declared scrambler removed
 
 @dataclass(frozen=True)
 class PipelineResult:
@@ -216,3 +222,6 @@ class PipelineResult:
     frame_structure: Optional[FrameStructure]
     diagnostics: List[Diagnostic] = field(default_factory=list)
     parameter_analysis: Optional[Any] = None
+    confirmed_frames: int = 0  # Declared frames whose checksum was verified
+    frames: List[FrameStructure] = field(default_factory=list)
+    marker_matches: int = 0  # places where a declared frame could have started

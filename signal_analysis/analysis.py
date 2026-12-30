@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
+from .confidence import confidence
 from .constants import DEFAULT_MAX_ANALYSIS_SAMPLES
 
 from .models import (
@@ -156,5 +158,7 @@ def analyze_modulation(
             },
             contradictions=list(candidate.contradictions),
         ))
+    if hypotheses:
+        hypotheses[0] = replace(hypotheses[0], confidence=confidence(hypotheses, samples.size))
     selected = hypotheses[0] if hypotheses and not is_unknown and not is_ambiguous else None
     return hypotheses, selected, is_ambiguous, is_unknown, analysis

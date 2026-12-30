@@ -6,6 +6,73 @@ All notable changes to the SIH26147 Signal Analysis project will be documented i
 
 ### Added
 
+* Whole-file analysis (`signal_analysis/whole_file.py`, `--whole-file`, and a window). It
+  finds the active parts, agrees on one signal type and rate, decodes every part, reports
+  exact coverage, and can be cancelled and resumed.
+* The Intelsat 37e recording is decoded: 90 packets with a valid CRC-32
+  (`fixtures/intelsat37e_profiles.json`). This is the first real recording read to the payload.
+* Telemetry of the Blue Ghost Moon lander is decoded from a CAMRAS recording: 939 frames, 929 of
+  them identical to independently published ones. This needed two changes: the GMSK precoder of
+  CCSDS 401.0-B, and a band finder that is not misled when a recorder's filter makes the noise fall
+  off at the edges.
+* GMSK and GFSK, and a sequence detector for them and MSK (`track_phase_path`). Frames can now
+  confirm 2-FSK, 4-FSK, MSK, GMSK and GFSK as well.
+* Convolutional code rates 2/3, 3/4, 5/6 and 7/8, found or given (`--convolutional-rate`).
+  A decoded stream is encoded again and compared, so random bits are no longer called decoded.
+* A confidence for each signal type, fitted on generated signals and checked on fresh ones
+  (`tools/calibrate_confidence.py`).
+* Frame profiles can name a scrambler (`scrambler`, `scrambler_skip_bits`) and
+  `CRC-32/IEEE-MSB`. Profiles load from a file in the window, and mistakes are explained.
+* A sample recording (`--sample`, "Open the sample recording"), `--version`, and the version and
+  settings in every report.
+* [User guide](docs/user_guide.md), [supported signals](docs/supported_signals.md),
+  [status labels](docs/status_labels.md), and a form for reporting a wrong result.
+* App folder and wheel builds for Linux and Windows (`packaging/`, `.github/workflows/packages.yml`).
+* Frames now settle the carrier-phase ambiguity (`signal_analysis/mapping.py`). With a
+  declared frame profile, each rotation is decoded, and the one whose frames have valid
+  checksums verifies the bit mapping. A regular 24-bit or longer marker without a
+  profile only suggests the rotation. `CONFIRMED` is now reachable from the
+  frame profile window and the CLI option `--frame-profiles`. Before, it also needed a carrier and phase reference.
+* Frames also settle OQPSK rail signs, tell differential encoding (DBPSK, DQPSK) from
+  plain BPSK and QPSK, and correct a lock on a neighboring carrier line.
+* Satellite telemetry frames (CCSDS 131.0-B, `signal_analysis/ccsds.py`): Reed-Solomon
+  (255,223) and (255,239) with interleaving 1 to 5 and 8, shortened codes, the 255-bit
+  scrambler, and the optional K=7 rate-1/2 inner code. Choose a `CCSDS_...` FEC profile in the
+  window or with `--fec-profile`. Layout and phase are found from the frames themselves,
+  and corrected codewords count as proof of a frame.
+* `--ccsds-scrambler` and a matching menu, for frames without a checksum. The scrambling
+  sequence is a codeword itself at most depths, so the code alone cannot tell
+  (`CCSDS_SCRAMBLER_OPEN`, shown as unverified).
+* A frame profile can name its own marker (`header_hex`, 2 to 32 bytes). The frame
+  profile window has a field for it and a button to remove the profile, and the result
+  panel shows how many frames were confirmed.
+* `CONFIRMED` now also needs enough valid frames to rule out accident. A short marker
+  with an 8-bit checksum needs more frames than a long marker with a 32-bit one.
+* A look-alike of the marker inside a payload no longer rejects a valid frame, unless it
+  matches the marker at least as well as the start of that frame does.
+* The blind block-interleaver search no longer reorders bits unless a reordering
+  clearly beats the received order (`DEINTERLEAVER_NOT_APPLIED`).
+* New receiver tracking (`cpp/src/receiver/tracking.cpp`). It follows a wandering
+  clock and carrier along the whole window, picks the receive filter from the signal,
+  and removes echoes with an equalizer trained on its own decisions. FSK and MSK use
+  tone correlation. It replaces one constant timing and carrier per window, except
+  when both carrier and phase are declared. Lock now needs a decision error well
+  below what random symbols give.
+* Bit-by-bit receiver scorer (`python -m tools.dataset.bits`).
+* New signal-type decision (`cpp/src/estimation/modulation.cpp`). It asks in turn
+  whether the envelope is steady, whether the phase stands still in mid-symbol,
+  which amplitude rings the symbols lie on, and which power of them gives a carrier
+  line. It measures inside one burst and can answer "unknown", reported as
+  `MODULATION_UNRESOLVED`. It replaces the constellation and FSK-cluster scores.
+* New symbol-rate estimator (`cpp/src/estimation/symbol_rate.cpp`). It looks for
+  spectral lines in nonlinear functions of the band-limited signal, on a grid that
+  gets finer with signal length. It replaces a fixed 0.05-sample grid. Rate
+  candidate scores are now line heights over the local noise, not values up to 1.
+* Known-answer signal dataset (`tools/dataset`, [guide](docs/dataset.md)): an
+  exact generator, an independent GNU Radio simulation, a frozen calibration and
+  held-out plan, checksums, and a scorer for the current analyzer.
+* Sourced QPSK / 125 symbols/s truth label for the Intelsat 37e recording. Its
+  manifest entry now points to the WAV file that is in the project folder.
 * Shared ordinary GUI/CLI/Demo preprocessing through an external GNU Radio
   sidecar, with pass-through, frequency translation, low-pass filtering, and
   rational resampling. The 10 kS/s raw-IQ default is explicitly `ASSUMED`.
@@ -53,11 +120,16 @@ All notable changes to the SIH26147 Signal Analysis project will be documented i
 
 ### Changed
 
+* GNU Radio is now optional. It is used only for the preprocessing options.
+* A full window is analyzed in 6.6 s instead of 34 s. The search stops at the first type that
+  locks, and says so (`LOWER_RANKED_TYPE_LOCKED`).
+* A large file opens with its first 1,048,576 samples (`START_OF_FILE_ONLY`), and a bursty one is
+  read at its longest burst (`ONE_BURST_ANALYZED`).
 * Demo labels no longer claim that legacy structured recordings demonstrate validated concatenated FEC.
 
 ### Limits
 
-* The shared workflow still creates an in-memory recording before pipeline execution. Streaming source jobs and a genuinely encoded FEC demonstration corpus remain open.
+* Windows packages have not been built or tried yet, and only one real transmitter has been decoded.
 
 ## [0.2.0.dev1 / Native Phase 5] - 2026-09-17
 

@@ -1,3 +1,5 @@
+import zlib
+
 import numpy as np
 from typing import List, Optional, Tuple
 from dataclasses import dataclass
@@ -13,6 +15,7 @@ class CRCAlgorithm:
     refin: bool
     refout: bool
     xorout: int
+    bytewise: bool = False  # computed over whole bytes that were sent high bit first
 
 COMMON_CRCS = [
     CRCAlgorithm("CRC-8", 8, 0x07, 0x00, False, False, 0x00),
@@ -22,6 +25,11 @@ COMMON_CRCS = [
 ]
 
 
+# The same CRC-32 as in Ethernet and ZIP files, on a link that sends the high bit of each byte first.
+DECLARED_CRCS = COMMON_CRCS + [
+    CRCAlgorithm("CRC-32/IEEE-MSB", 32, 0x04C11DB7, 0xFFFFFFFF, True, True, 0xFFFFFFFF, bytewise=True)]
+
+
 def crc_algorithm(name: str) -> CRCAlgorithm:
     """Return a shipped CRC by its stable profile name.
 
@@ -29,7 +37,7 @@ def crc_algorithm(name: str) -> CRCAlgorithm:
     requested protocol profile is unavailable.
     """
     requested = str(name).upper()
-    for algorithm in COMMON_CRCS:
+    for algorithm in DECLARED_CRCS:
         if algorithm.name.upper() == requested:
             return algorithm
     raise ValueError(f"unsupported CRC profile: {name}")
@@ -121,6 +129,10 @@ def verify_crc_at_boundary(
     payload = np.ascontiguousarray(bits[start_idx:crc_start], dtype=np.uint8)
     received = bits[crc_start:end_idx]
     received_crc = 0
+    if algorithm.bytewise:
+        if payload_bits % 8 or zlib.crc32(np.packbits(payload).tobytes()) != int.from_bytes(np.packbits(received).tobytes(), "big"):
+            return None
+        return CRCMatch(hex(algorithm.poly), algorithm.name, (start_idx, end_idx), True)
     if algorithm.refin:
         for index, bit in enumerate(received):
             received_crc |= int(bit) << index

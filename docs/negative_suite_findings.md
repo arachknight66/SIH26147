@@ -1,5 +1,7 @@
 # Negative-suite release findings (suite version 1)
 
+> Rerun on 2026-12-30 with the current rules: 0 confirmed frames in 10,000 windows. The text below records the September run.
+
 Source: `build/negative/release.jsonl` (10,000 rows; 3526 windows with at least one L1–L5 claim; 0 ERROR outcomes). No thresholds, sync patterns, seeds, generator code, pipeline code, or native constants were changed in response. The two S6 L5 rows have now been traced in the linked writeup; other listed claims remain candidates for **separate scoped investigation**, not proven root causes.
 
 The exact fixed-suite L5 failures are `S6_unsupported/949` and `S6_unsupported/1041` (entropy `[1,5,949]` and `[1,5,1041]`). A generic 1% rate-bound PASS in the JSON does not override the PRD's fixed-suite zero-confirmation FAIL.

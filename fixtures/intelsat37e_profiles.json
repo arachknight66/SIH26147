@@ -1,0 +1,18 @@
+[
+ {
+  "header_name": "PING_28",
+  "header_hex": "1c6db94edd57cae991fd120f402279282f5531c326756268ead928c4332763f1",
+  "payload_bytes": 28,
+  "crc_name": "CRC-32/IEEE-MSB",
+  "scrambler": "CCSDS_17",
+  "scrambler_skip_bits": 256
+ },
+ {
+  "header_name": "PING_84",
+  "header_hex": "1c25b94e84b555cb12806d2d72853df52f1d31c37f97fd4a69a457e60180272c",
+  "payload_bytes": 84,
+  "crc_name": "CRC-32/IEEE-MSB",
+  "scrambler": "CCSDS_17",
+  "scrambler_skip_bits": 256
+ }
+]

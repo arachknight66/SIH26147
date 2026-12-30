@@ -158,8 +158,8 @@ def attempt_synchronization(recording: SignalRecording, hyp: ModulationHypothesi
                 hard_bits, soft_llrs = gpu_demap_symbols(
                     np.asarray(native_result.symbols), name, float(native_result.noise_variance)
                 )
-            elif name in {"2-FSK", "4-FSK", "8-FSK", "MSK"}:
-                tone_count = {"2-FSK": 2, "4-FSK": 4, "8-FSK": 8, "MSK": 2}[name]
+            elif name in {"2-FSK", "4-FSK", "8-FSK"}:
+                tone_count = {"2-FSK": 2, "4-FSK": 4, "8-FSK": 8}[name]
                 hard_bits, soft_llrs = gpu_demap_fsk(
                     np.asarray(native_result.symbols), tone_count, float(native_result.noise_variance)
                 )
@@ -178,6 +178,9 @@ def attempt_synchronization(recording: SignalRecording, hyp: ModulationHypothesi
     locked = native_result.acquisition_status.name == "LOCKED"
     # Receiver evidence is combined with the independent upstream ranking; low EVM alone is not confirmation.
     hypothesis_confirmed = locked and hyp.score >= float(config.get("receiver_hypothesis_threshold", 0.55))
+    if config.get("frames_decide") and len(native_result.symbols):
+        # The caller only keeps frames that prove themselves, so a weak signal is worth a try.
+        hypothesis_confirmed = True
     if not hypothesis_confirmed and not diagnostics:
         diagnostics.append(Diagnostic(Severity.WARNING, "SYNC_FAILED", "Native receiver did not lock this hypothesis.", f"status={native_result.acquisition_status.name}"))
     sync_res = SynchronizationResult(
@@ -208,10 +211,12 @@ def attempt_synchronization(recording: SignalRecording, hyp: ModulationHypothesi
     )
 
 def attempt_synchronization_multi_hypothesis(recording: SignalRecording, hypotheses: List[ModulationHypothesis], config: dict) -> List[DemodulationResult]:
-    """Attempt sync on multiple hypotheses."""
+    """Try the hypotheses in order and stop at the first that locks. It then comes first."""
     results = []
     for hyp in hypotheses:
         if hyp.status in [hyp.status.HYPOTHESIS_UNVERIFIED, hyp.status.AMBIGUOUS]:
             res = attempt_synchronization(recording, hyp, config)
+            if res.hypothesis_confirmed:
+                return [res, *results]
             results.append(res)
     return results

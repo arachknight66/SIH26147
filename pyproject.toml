@@ -8,7 +8,7 @@ build-backend = "scikit_build_core.build"
 [project]
 name = "sih26147-signal-analysis"
 version = "0.2.0.dev1"
-description = "Signal recording analysis prototype with a native DSP core"
+description = "Finds, demodulates and decodes signals in radio recordings"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
@@ -47,6 +47,12 @@ sdist.include = [
   "benchmarks/**",
   "tools/**",
 ]
+
+[tool.cibuildwheel]
+build = "cp311-* cp312-* cp313-* cp314-*"
+archs = "auto64"
+skip = "*-musllinux_*"
+test-command = "python {project}/packaging/check_sample.py sih26147"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -29,6 +29,25 @@ BUILTIN_SYNC_WORDS = [
     )
 ]
 
+def marker_pattern(profile: dict) -> Optional[SyncWordPattern]:
+    """The user's own marker, given as `header_hex` in a frame profile, if there is one."""
+    text = "".join(str(profile.get("header_hex") or "").split()).lower().removeprefix("0x")
+    if not text:
+        return None
+    try:
+        value = bytes.fromhex(text)
+    except ValueError as exc:
+        raise ValueError("the marker must be whole bytes in hexadecimal, such as 1ACFFC1D") from exc
+    if not 2 <= len(value) <= 32:
+        raise ValueError("the marker must be 2 to 32 bytes long")
+    name = str(profile.get("header_name", ""))
+    if any(pattern.name == name for pattern in BUILTIN_SYNC_WORDS):
+        raise ValueError(f"{name} is a built-in marker and cannot be redefined")
+    return SyncWordPattern(
+        name=name, bit_pattern=np.unpackbits(np.frombuffer(value, dtype=np.uint8)),
+        description="Marker declared in the frame profile.", source="frame profile", reference="")
+
+
 def correlate_sync_words(
     bits: np.ndarray, 
     llrs: np.ndarray, 

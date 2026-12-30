@@ -28,17 +28,20 @@ jobs:
         run: ctest --test-dir build/native-tests -C Release --output-on-failure
       - name: Build and install Python package
         run: uv sync --extra test --extra gui
-      - name: Run native binding and Phase 2 tests
-        run: uv run pytest tests/test_native_bindings.py tests/test_phase2_native.py tests/test_measurements.py tests/test_loaders.py
       - name: Install Qt runtime libraries on Linux
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y \
             libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 \
-            libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 libxcb-xkb1
+            libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 libxcb-xkb1 gnuradio
+          echo "SIH_GNURADIO_PYTHON=/usr/bin/python3" >> "$GITHUB_ENV"
       - name: Verify GUI imports
         run: uv run python tools/verify_gui_import.py
+      - name: Run all Python tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: uv run pytest -q
 
   sanitizer-and-release-gates:
     runs-on: ubuntu-latest

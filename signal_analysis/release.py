@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
 from typing import Any
 
 from .native import runtime_info
@@ -9,7 +11,15 @@ from .workflow import ProductionAnalysisResult
 
 
 REPORT_SCHEMA_VERSION = 1
-PROFILE_CATALOG_VERSION = "2026-09-18"
+PROFILE_CATALOG_VERSION = "2026-12-30"
+SAMPLE = Path(__file__).with_name("samples") / "sample.wav"
+
+
+def application_version() -> str:
+    try:
+        return version("sih26147-signal-analysis")
+    except PackageNotFoundError:
+        return "unknown"
 
 
 def build_run_metadata(result: ProductionAnalysisResult) -> dict[str, Any]:
@@ -18,6 +28,7 @@ def build_run_metadata(result: ProductionAnalysisResult) -> dict[str, Any]:
     recording = result.recording
     return {
         "schema_version": REPORT_SCHEMA_VERSION,
+        "application_version": application_version(),
         "engine": {
             "native_available": runtime.available,
             "native_version": runtime.version,

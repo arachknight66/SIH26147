@@ -59,6 +59,7 @@ struct CrcConfig {
 struct ReedSolomonConfig {
     std::size_t n{255};
     std::size_t k{223};
+    bool ccsds{false};  // field and roots of the satellite standard, bytes in the conventional basis
 };
 
 struct ReedSolomonResult {

@@ -80,6 +80,12 @@ def _deinterleave_block(data: np.ndarray, rows: int, cols: int, read_by_row: boo
     bits = (values > 0).astype(np.uint8)
     return np.asarray(native_deinterleave(bits, values, config=config).llrs, dtype=data.dtype)
 
+# How far a block interleaver must beat the received order before it is applied.
+CLEAR_WIN = 1.15
+
+# Structure shows in this many bits already. The search scores about a hundred reorderings.
+SCORED_BITS = 32768
+
 def structural_payoff_score(bits: np.ndarray) -> float:
     """
     Computes a structural payoff score based on periodic autocorrelation.
@@ -87,6 +93,7 @@ def structural_payoff_score(bits: np.ndarray) -> float:
     """
     if len(bits) < 200:
         return 0.0
+    bits = bits[:SCORED_BITS]
         
     # Convert bits to bipolar to avoid DC bias dominating correlation
     bipolar = np.where(bits == 1, 1, -1)
@@ -283,6 +290,17 @@ def attempt_deinterleaving(demod_result: DemodulationResult, config: Optional[Di
     best_hyp = hypotheses[0]
     best_hyp = falsify_and_cross_validate(demod_result.hard_bits, best_hyp)
     hypotheses[0] = best_hyp
+    rejected = None
+    if best_hyp.family == DeinterleaverFamily.BLOCK and "deinterleaver_test_dims" not in config:
+        # The best of about a hundred reorderings beats the received order by chance.
+        # Reordering bits that were never interleaved destroys them, so it needs a clear win.
+        # Dimensions named by the caller are few and expected, so they are taken as found.
+        plain = next(h for h in hypotheses if h.family == DeinterleaverFamily.NONE)
+        if best_hyp.status == HypothesisStatus.AMBIGUOUS or best_hyp.score < CLEAR_WIN * plain.score:
+            rejected = best_hyp
+            hypotheses.remove(plain)
+            hypotheses.insert(0, plain)
+            best_hyp = plain
     
     bits = demod_result.hard_bits
     llrs = demod_result.soft_llrs
@@ -305,8 +323,12 @@ def attempt_deinterleaving(demod_result: DemodulationResult, config: Optional[Di
         cv_score = structural_payoff_score(bits[half:])
         
     diags = []
+    if rejected is not None:
+        diags.append(Diagnostic(
+            Severity.INFO, "DEINTERLEAVER_NOT_APPLIED",
+            "The best block interleaver does not clearly beat the received bit order, so the order was kept.",
+            f"{rejected.parameters}; score={rejected.score:.2f}; received_order={best_hyp.score:.2f}"))
     if best_hyp.family == DeinterleaverFamily.NONE and any("Search space exhausted" in ev for ev in best_hyp.falsification_evidence):
-        from .models import Diagnostic, Severity
         diags.append(Diagnostic(Severity.INFO, "DEINTERLEAVER_SEARCH_EXHAUSTED", best_hyp.falsification_evidence[0], ""))
 
     res = DeinterleavingResult(

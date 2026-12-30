@@ -1,5 +1,7 @@
 #include "sih/receiver/receiver.hpp"
 
+#include "tracking.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -75,59 +77,6 @@ Constellation make_constellation(const std::string& modulation) {
     const double rms = std::sqrt(power / result.points.size());
     for (auto& point : result.points) point /= rms;
     return result;
-}
-
-double refined_power_cfo(const std::vector<std::complex<double>>& samples, const unsigned order) {
-    std::complex<double> adjacent{0.0, 0.0};
-    for (std::size_t index = 1; index < samples.size(); ++index) {
-        adjacent += std::pow(samples[index], order) * std::conj(std::pow(samples[index - 1U], order));
-    }
-    const double coarse = std::arg(adjacent) / (2.0 * pi * order);
-    double estimate = coarse;
-    for (const std::size_t lag : {16U, 64U, 256U}) {
-        if (samples.size() <= lag * 4U) continue;
-        std::complex<double> delayed{0.0, 0.0};
-        for (std::size_t index = 0; index + lag < samples.size(); ++index) {
-            delayed += std::pow(samples[index + lag], order) * std::conj(std::pow(samples[index], order));
-        }
-        const double wrapped = std::arg(delayed) / (2.0 * pi * order * lag);
-        const double spacing = 1.0 / (static_cast<double>(order) * lag);
-        // Unwrap progressively.  A long-lag observation is precise but has a
-        // narrow ambiguity interval, so the preceding shorter lag is its branch
-        // reference.  Unwrapping every lag against the noisy adjacent estimate
-        // can move a long-lag result by one whole branch.
-        estimate = wrapped + std::round((estimate - wrapped) / spacing) * spacing;
-    }
-    return estimate;
-}
-
-double carrier_line_cfo(
-    const std::vector<std::complex<double>>& samples, const unsigned order,
-    const double initial) {
-    std::vector<std::complex<double>> nonlinear(samples.size());
-    for (std::size_t index = 0; index < samples.size(); ++index) nonlinear[index] = std::pow(samples[index], order);
-    auto search = [&](const double center, const double half_width, const unsigned steps) {
-        double best_frequency = center;
-        double best_power = -1.0;
-        for (unsigned step = 0; step <= steps; ++step) {
-            const double frequency = center - half_width + 2.0 * half_width * step / steps;
-            const auto rotation = std::polar(1.0, -2.0 * pi * order * frequency);
-            std::complex<double> oscillator{1.0, 0.0};
-            std::complex<double> total{0.0, 0.0};
-            for (const auto value : nonlinear) { total += value * oscillator; oscillator *= rotation; }
-            const double power = std::norm(total);
-            if (power > best_power) { best_power = power; best_frequency = frequency; }
-        }
-        return best_frequency;
-    };
-    // The nonlinear spectrum contains data-dependent sidelobes.  Searching the
-    // complete ambiguity interval can therefore select a stronger sidelobe than
-    // the carrier line on short, pulse-shaped captures.  The delayed-product
-    // estimate supplies the ambiguity branch; refine only inside its capture
-    // neighbourhood and retain the other branches as explicit ambiguities.
-    const double half_width = std::min(0.005, 0.45 / static_cast<double>(order));
-    const double coarse = search(initial, half_width, 320U);
-    return search(coarse, half_width / 160.0, 80U);
 }
 
 std::vector<double> rrc_taps(const double sps, const double alpha) {
@@ -223,6 +172,16 @@ Fit fit_signal(
     return best;
 }
 
+// Lock needs a decision error below this share of what random symbols give.
+constexpr double lock_share = 0.55;
+
+// Mean squared distance to the nearest point for symbols with no phase lock.
+double chance_error(const Constellation& constellation) {
+    const double count = static_cast<double>(constellation.points.size());
+    if (constellation.points.size() >= 16U) return 1.0 / (count - 1.0);
+    return 2.0 - 2.0 * std::sin(pi / count) * count / pi;
+}
+
 ReceiverResult demodulate_linear(
     const std::vector<std::complex<double>>& raw, const ReceiverConfig& config,
     const Constellation& constellation) {
@@ -233,18 +192,43 @@ ReceiverResult demodulate_linear(
     result.sample_offsets = std::make_shared<std::vector<double>>();
     result.modulation = config.modulation;
     result.bits_per_symbol = constellation.bits_per_symbol;
-    const double coarse_cfo = config.coarse_cfo_cycles_per_sample.value_or(
-        refined_power_cfo(raw, constellation.rotational_order));
-    const double cfo = config.carrier_reference_cycles_per_sample.value_or(
-        carrier_line_cfo(raw, constellation.rotational_order, coarse_cfo));
-    auto samples = raw;
-    auto fit = fit_signal(samples, constellation, config, cfo);
-    if (config.pulse_shape == "rrc" || config.pulse_shape == "auto") {
-        auto filtered = filter(raw, rrc_taps(config.samples_per_symbol, config.rrc_rolloff));
-        auto filtered_fit = fit_signal(filtered, constellation, config, cfo);
-        if (config.pulse_shape == "rrc" || filtered_fit.error < fit.error) {
-            samples = std::move(filtered);
-            fit = std::move(filtered_fit);
+    // A caller that declares the carrier and its phase wants exactly that reference.
+    // Otherwise the clock and the carrier are followed through the window.
+    const bool declared = config.carrier_reference_cycles_per_sample && config.phase_reference_radians;
+    const bool staggered = config.modulation == "OQPSK";
+    Fit fit;
+    double cfo = 0.0;
+    if (declared && !staggered) {
+        cfo = *config.carrier_reference_cycles_per_sample;
+        fit = fit_signal(raw, constellation, config, cfo);
+        if (config.pulse_shape == "rrc" || config.pulse_shape == "auto") {
+            const auto filtered = filter(raw, rrc_taps(config.samples_per_symbol, config.rrc_rolloff));
+            auto filtered_fit = fit_signal(filtered, constellation, config, cfo);
+            if (config.pulse_shape == "rrc" || filtered_fit.error < fit.error) fit = std::move(filtered_fit);
+        }
+    } else {
+        auto tracked = detail::track_linear(raw, config.samples_per_symbol, constellation.points,
+                                            constellation.rotational_order, staggered,
+                                            config.carrier_reference_cycles_per_sample);
+        if (staggered) {
+            // Staggered rails change twice per symbol, so a measured rate can be twice
+            // the true one. Only the true rate makes the symbols fall on the points.
+            auto slower = detail::track_linear(raw, 2.0 * config.samples_per_symbol, constellation.points,
+                                               constellation.rotational_order, staggered,
+                                               config.carrier_reference_cycles_per_sample);
+            if (slower.found && (!tracked.found || slower.error < tracked.error) &&
+                slower.error < lock_share * chance_error(constellation)) {
+                tracked = std::move(slower);
+                result.diagnostics.push_back({core::Severity::warning, "OQPSK_RATE_HALVED",
+                    "The symbols fit only at half of the configured symbol rate.", ""});
+            }
+        }
+        if (tracked.found) {
+            cfo = tracked.carrier;
+            fit.error = tracked.error;
+            fit.timing = tracked.offsets.empty() ? 0.0 : tracked.offsets.front();
+            fit.symbols = std::move(tracked.symbols);
+            fit.offsets = std::move(tracked.offsets);
         }
     }
     if (!std::isfinite(fit.error) || fit.symbols.size() <= config.acquisition_symbols) {
@@ -283,10 +267,11 @@ ReceiverResult demodulate_linear(
             result.soft_llrs->push_back(static_cast<float>((distance_zero - distance_one) / result.noise_variance));
         }
     }
-    const double lock_limit = constellation.points.size() >= 64U ? 0.16 : 0.12;
-    result.acquisition_status = fit.error < lock_limit ? AcquisitionStatus::locked : AcquisitionStatus::unlocked;
-    result.mapping_status = config.phase_reference_radians ? core::EvidenceStatus::verified : core::EvidenceStatus::unverified;
-    if (!config.phase_reference_radians) {
+    // Without lock the symbols fall anywhere, and the nearest point is still close
+    // by. Lock means clearly closer than such chance agreement.
+    result.acquisition_status = fit.error < lock_share * chance_error(constellation) ? AcquisitionStatus::locked : AcquisitionStatus::unlocked;
+    result.mapping_status = declared && !staggered ? core::EvidenceStatus::verified : core::EvidenceStatus::unverified;
+    if (!declared || staggered) {
         for (unsigned rotation_index = 0; rotation_index < constellation.rotational_order; ++rotation_index) {
             result.unresolved_phase_rotations.push_back(2.0 * pi * rotation_index / constellation.rotational_order);
         }
@@ -336,72 +321,64 @@ ReceiverResult demodulate_fsk(const std::vector<std::complex<double>>& samples, 
     result.sample_offsets = std::make_shared<std::vector<double>>();
     result.modulation = config.modulation;
     result.bits_per_symbol = static_cast<std::size_t>(std::log2(states));
-    std::vector<double> frequency(samples.size() - 1U);
-    for (std::size_t index = 1; index < samples.size(); ++index) frequency[index - 1U] =
-        std::arg(samples[index] * std::conj(samples[index - 1U])) / (2.0 * pi);
-    auto sorted = frequency; std::sort(sorted.begin(), sorted.end());
-    std::vector<double> centers(states);
-    for (unsigned state = 0; state < states; ++state) centers[state] = sorted[(2U * state + 1U) * sorted.size() / (2U * states)];
-    for (unsigned iteration = 0; iteration < 30U; ++iteration) {
-        std::vector<double> sums(states, 0.0); std::vector<std::size_t> counts(states, 0U);
-        for (const auto value : frequency) {
-            unsigned best = 0U;
-            for (unsigned state = 1; state < states; ++state) if (std::abs(value - centers[state]) < std::abs(value - centers[best])) best = state;
-            sums[best] += value; ++counts[best];
-        }
-        for (unsigned state = 0; state < states; ++state) if (counts[state]) centers[state] = sums[state] / counts[state];
+    const auto tones = detail::track_tones(samples, config.samples_per_symbol, states);
+    if (!tones.found || tones.decisions.size() <= config.acquisition_symbols) {
+        result.acquisition_status = AcquisitionStatus::insufficient_data;
+        result.diagnostics.push_back({core::Severity::warning, "RECEIVER_INSUFFICIENT_DATA",
+            "Not enough symbols remained after acquisition.", ""});
+        return result;
     }
-    std::sort(centers.begin(), centers.end());
-    double best_error = std::numeric_limits<double>::infinity(); double best_timing = 0.0;
-    std::vector<double> best_metrics;
-    for (double timing = 0.0; timing < config.samples_per_symbol; timing += 0.125) {
-        std::vector<double> metrics;
-        for (double position = timing; position + config.samples_per_symbol <= frequency.size(); position += config.samples_per_symbol) {
-            const auto begin = static_cast<std::size_t>(position);
-            const auto end = std::min(frequency.size(), static_cast<std::size_t>(position + config.samples_per_symbol));
-            metrics.push_back(std::accumulate(frequency.begin() + begin, frequency.begin() + end, 0.0) /
-                              static_cast<double>(end - begin));
-        }
-        double error = 0.0;
-        for (const auto metric : metrics) {
-            double nearest = std::numeric_limits<double>::infinity();
-            for (const auto center : centers) nearest = std::min(nearest, std::pow(metric - center, 2.0));
-            error += nearest;
-        }
-        error /= std::max<std::size_t>(metrics.size(), 1U);
-        if (error < best_error) { best_error = error; best_timing = timing; best_metrics = std::move(metrics); }
-    }
-    const double noise = config.noise_variance.value_or(std::max(best_error, 1e-8));
-    for (std::size_t index = config.acquisition_symbols; index < best_metrics.size(); ++index) {
-        const double metric = best_metrics[index];
-        unsigned nearest = 0U;
-        for (unsigned state = 1U; state < states; ++state) if (std::abs(metric - centers[state]) < std::abs(metric - centers[nearest])) nearest = state;
-        const auto bits = integer_bits(gray(nearest), static_cast<unsigned>(result.bits_per_symbol));
+    const double noise = config.noise_variance.value_or(tones.noise);
+    std::vector<std::vector<std::uint8_t>> labels;
+    for (unsigned state = 0; state < states; ++state)
+        labels.push_back(integer_bits(gray(state), static_cast<unsigned>(result.bits_per_symbol)));
+    for (std::size_t index = config.acquisition_symbols; index < tones.decisions.size(); ++index) {
+        const auto& bits = labels[tones.decisions[index]];
         result.hard_bits->insert(result.hard_bits->end(), bits.begin(), bits.end());
-        result.symbols->emplace_back(metric, 0.0);
-        result.sample_offsets->push_back(best_timing + index * config.samples_per_symbol);
+        result.symbols->emplace_back(static_cast<float>(tones.frequencies[index]), 0.0F);
+        result.sample_offsets->push_back(tones.offsets[index]);
         for (std::size_t bit = 0; bit < result.bits_per_symbol; ++bit) {
-            double d0 = std::numeric_limits<double>::infinity(), d1 = d0;
+            double zero = 0.0;
+            double one = 0.0;
             for (unsigned state = 0; state < states; ++state) {
-                auto& target = integer_bits(gray(state), static_cast<unsigned>(result.bits_per_symbol))[bit] ? d1 : d0;
-                target = std::min(target, std::pow(metric - centers[state], 2.0));
+                auto& target = labels[state][bit] ? one : zero;
+                target = std::max(target, tones.magnitudes[index][state]);
             }
-            result.soft_llrs->push_back(static_cast<float>((d0 - d1) / noise));
+            result.soft_llrs->push_back(static_cast<float>(2.0 * (one - zero) / noise));
         }
     }
-    result.timing_offset_samples = best_timing;
-    result.timing_error = best_error;
-    result.carrier_error = best_error;
-    result.evm_percent = 100.0 * std::sqrt(best_error) /
-        std::max(centers.back() - centers.front(), 1e-8);
+    result.timing_offset_samples = tones.offsets.front();
+    result.timing_error = tones.error;
+    result.carrier_error = tones.error;
+    result.evm_percent = 100.0 * std::sqrt(tones.error) /
+        std::max(tones.centers.back() - tones.centers.front(), 1e-8);
     result.noise_variance = noise;
-    result.carrier_offset = 0.5 * (centers.front() + centers.back()) * config.sample_rate_hz.value_or(1.0);
+    result.carrier_offset = 0.5 * (tones.centers.front() + tones.centers.back()) * config.sample_rate_hz.value_or(1.0);
     result.carrier_offset_unit = config.sample_rate_hz ? "Hz" : "cycles/sample";
-    result.acquisition_status = best_metrics.size() > config.acquisition_symbols + 16U &&
-        result.evm_percent < 25.0 ? AcquisitionStatus::locked : AcquisitionStatus::unlocked;
+    result.acquisition_status = tones.reliability > 0.6 ? AcquisitionStatus::locked : AcquisitionStatus::unlocked;
     result.mapping_status = core::EvidenceStatus::unverified;
     result.diagnostics.push_back({core::Severity::info, "FSK_TONE_MAPPING_UNVERIFIED",
         "Tone order was mapped to ascending Gray-coded symbols but lacks frame-level confirmation.", ""});
+    return result;
+}
+
+// Gaussian-shaped two-level frequency modulation. The pulses overlap, so the bits come from the phase path.
+ReceiverResult demodulate_gaussian(const std::vector<std::complex<double>>& samples, const ReceiverConfig& config) {
+    ReceiverConfig plain = config;
+    plain.modulation = "2-FSK";
+    auto result = demodulate_fsk(samples, plain);
+    result.modulation = config.modulation;
+    if (result.hard_bits->empty()) return result;
+    const auto path = detail::track_phase_path(samples, config.samples_per_symbol, detail::track_tones(samples, config.samples_per_symbol, 2U));
+    if (!path.found) return result;
+    for (std::size_t index = 0; index < result.hard_bits->size(); ++index) {
+        (*result.hard_bits)[index] = path.decisions[index + config.acquisition_symbols];
+        (*result.soft_llrs)[index] = static_cast<float>(path.llrs[index + config.acquisition_symbols]);
+    }
+    result.carrier_offset = path.carrier * config.sample_rate_hz.value_or(1.0);
+    result.evm_percent = 100.0 * std::sqrt(std::max(0.0, 1.0 / std::max(path.coherence * path.coherence, 1e-6) - 1.0));
+    result.noise_variance = 1.0 / std::max(path.snr, 1e-6);
+    result.acquisition_status = path.coherence > 0.85 ? AcquisitionStatus::locked : AcquisitionStatus::unlocked;
     return result;
 }
 
@@ -420,31 +397,26 @@ ReceiverResult demodulate_differential(
     auto differential_offsets = std::make_shared<std::vector<double>>();
     if (absolute.symbols->size() >= 2U) {
         for (std::size_t index = 1; index < absolute.symbols->size(); ++index) {
-            auto value = static_cast<std::complex<double>>((*absolute.symbols)[index]) *
-                         std::conj(static_cast<std::complex<double>>((*absolute.symbols)[index - 1U]));
+            const auto now = static_cast<std::complex<double>>((*absolute.symbols)[index]);
+            const auto before = static_cast<std::complex<double>>((*absolute.symbols)[index - 1U]);
+            auto value = now * std::conj(before);
             value /= std::max(std::abs(value), 1e-12);
             differential_symbols->emplace_back(value);
             differential_offsets->push_back((*absolute.sample_offsets)[index]);
-            if (binary) {
-                const std::uint8_t bit = value.real() < 0.0 ? 1U : 0U;
+            // Decide each symbol first. The product of two noisy symbols would lose sensitivity.
+            const auto quadrant = [binary](const std::complex<double> symbol) {
+                return binary ? (symbol.real() < 0.0 ? 1U : 0U)
+                    : (symbol.imag() < 0.0 ? (symbol.real() < 0.0 ? 2U : 3U) : (symbol.real() < 0.0 ? 1U : 0U));
+            };
+            const auto distance = [binary](const std::complex<double> symbol) {
+                return binary ? std::abs(symbol.real()) : std::sqrt(2.0) * std::min(std::abs(symbol.real()), std::abs(symbol.imag()));
+            };
+            const unsigned order = binary ? 2U : 4U;
+            const auto bits = integer_bits(gray((quadrant(now) + order - quadrant(before)) % order), binary ? 1U : 2U);
+            const double strength = 2.0 * std::min(distance(now), distance(before)) / std::max(absolute.noise_variance, 1e-8);
+            for (const auto bit : bits) {
                 differential_bits->push_back(bit);
-                differential_llrs->push_back(static_cast<float>(-2.0 * value.real() /
-                    std::max(absolute.noise_variance, 1e-8)));
-            } else {
-                int phase_index = static_cast<int>(std::llround(std::arg(value) / (pi / 2.0)));
-                phase_index = (phase_index % 4 + 4) % 4;
-                const auto bits = integer_bits(gray(static_cast<unsigned>(phase_index)), 2U);
-                differential_bits->insert(differential_bits->end(), bits.begin(), bits.end());
-                for (unsigned bit = 0; bit < 2U; ++bit) {
-                    double d0 = std::numeric_limits<double>::infinity(), d1 = d0;
-                    for (unsigned state = 0; state < 4U; ++state) {
-                        const auto labels = integer_bits(gray(state), 2U);
-                        auto& target = labels[bit] ? d1 : d0;
-                        target = std::min(target, std::norm(value - std::polar(1.0, state * pi / 2.0)));
-                    }
-                    differential_llrs->push_back(static_cast<float>((d0 - d1) /
-                        std::max(absolute.noise_variance, 1e-8)));
-                }
+                differential_llrs->push_back(static_cast<float>(bit ? strength : -strength));
             }
         }
     }
@@ -485,6 +457,7 @@ ReceiverResult demodulate(
     }
     const auto constellation = make_constellation(config.modulation);
     if (!constellation.points.empty()) return demodulate_linear(samples, config, constellation);
+    if (config.modulation == "GMSK" || config.modulation == "GFSK" || config.modulation == "MSK") return demodulate_gaussian(samples, config);
     if (config.modulation.find("FSK") != std::string::npos || config.modulation == "MSK") {
         return demodulate_fsk(samples, config);
     }
@@ -508,5 +481,10 @@ ReceiverResult ReceiverSession::flush() {
 
 void ReceiverSession::reset() { samples_.clear(); flushed_ = false; }
 std::size_t ReceiverSession::buffered_samples() const noexcept { return samples_.size(); }
+
+ConstellationMap constellation_map(const std::string& modulation) {
+    auto constellation = make_constellation(modulation);
+    return {std::move(constellation.points), std::move(constellation.bits)};
+}
 
 }  // namespace sih::receiver

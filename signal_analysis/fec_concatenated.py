@@ -2,11 +2,24 @@ import numpy as np
 from typing import Tuple, List
 from .models import DemodulationResult, DeinterleavingResult, FECDecodeResult, DeinterleaverFamily, Diagnostic, Severity
 from .deinterleaving import attempt_deinterleaving, _deinterleave_block
-from .fec_convolutional import viterbi_decode_soft
+from .fec_convolutional import Alignment, PUNCTURING, find_alignment, viterbi_decode_soft
 from .fec_reed_solomon import decode_reed_solomon
 from .fec_ldpc import decode_ldpc
+from .ccsds import PROFILES as CCSDS_PROFILES, decode_ccsds
 
 from typing import Optional, Dict, Any
+
+
+def inner_rates(config: Dict[str, Any]) -> Tuple[str, ...]:
+    """The declared rate of the convolutional code: one of PUNCTURING, or "detect" to try them all."""
+    rate = str(config.get("convolutional_rate") or "1/2")
+    if rate == "detect":
+        return tuple(PUNCTURING)
+    if rate not in PUNCTURING:
+        raise ValueError(f"convolutional_rate must be detect or one of {', '.join(PUNCTURING)}")
+    return (rate,)
+
+
 def decode_concatenated(demod_result: DemodulationResult, config: Optional[Dict[str, Any]] = None) -> Tuple[FECDecodeResult, FECDecodeResult, DeinterleavingResult]:
     """
     Standard RS(outer) + interleaver + convolutional(inner) composition.
@@ -30,6 +43,9 @@ def decode_concatenated(demod_result: DemodulationResult, config: Optional[Dict[
         )
         return uncoded, uncoded, deint_res
 
+    if profile in CCSDS_PROFILES:
+        return decode_ccsds(demod_result, config)
+
     # The inner decoder consumes raw demodulator LLRs.  Its hard output carries
     # no fabricated post-decoder soft information.
     from .models import DeinterleaverHypothesis, HypothesisStatus
@@ -51,7 +67,10 @@ def decode_concatenated(demod_result: DemodulationResult, config: Optional[Dict[
         )
         return unsupported, unsupported, initial_deint
 
-    viterbi_res = viterbi_decode_soft(initial_deint, backend=str(config.get("compute_backend", "cpu")))
+    rates = inner_rates(config)
+    # Bits lost before the lock shift the code pairs, so the start of the stream is searched too.
+    alignment = next((found for found, _ in find_alignment(np.asarray(demod_result.soft_llrs), rates)), Alignment(rates[0]))
+    viterbi_res = viterbi_decode_soft(initial_deint, backend=str(config.get("compute_backend", "cpu")), alignment=alignment)
     fake_demod = DemodulationResult(
         hard_bits=viterbi_res.decoded_bits,
         soft_llrs=np.zeros(0, dtype=np.float32),

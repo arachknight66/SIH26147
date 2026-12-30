@@ -1,10 +1,10 @@
 # SIH26147 progress
 
-Last updated: 2026-09-30.
+Last updated: 2026-12-30.
 
 ## Current state
 
-**Native Phases 1–5, the Phase 6 shared GUI/CLI/Demo workflow, and Phase 7 validation tooling are integrated and locally validated on Linux. The fixed 10,000-window synthetic negative suite is complete but FAILS the PRD's zero-confirmed-frame criterion (L5=2); representative capture calibration, performance gates, cross-platform execution, and full 1-GB ordinary-workflow evidence remain open.**
+**Product phases 0 to 5 have their software in place, checked on Linux. Open gates: a third decoded real recording (phases 0 and 3), real recordings without a signal (phase 0), a first run of the Windows build, and a trial by a new user (phase 5). See the sections of 2026-12-29 and 2026-12-30 at the end; earlier sections describe the state at their date.**
 
 The PySide GUI remains active. C++20 now provides recording conversion, preprocessing, statistics, PSD/STFT, spectral-band analysis, measured parameter/modulation analysis, configured receiver paths, bitstream transforms, Viterbi, RS, sparse-matrix LDPC, correlation, and CRC. The production Python pipeline calls native Phase 3–5 adapters; Python retains profile/orchestration and frame presentation.
 
@@ -336,7 +336,7 @@ L1/L2/L4 are nonzero, as expected for a suite containing structured negatives, s
 
 ## Next implementation task
 
-The scoped structural L5 mitigation is implemented and has focused positive/negative evidence; the next release-validation step is to run the frozen S6 stratum and then the full frozen suite before changing the historical gate outcome. Investigate the v1 suite-generator defects separately; a corrected suite requires a new version and fixed run, not post-hoc edits to v1. Obtain independently documented T2 captures across supported families and unsupported negatives for representative Phase 3/4 validation. Continue Phase 4 tracking/equalization/profile work and Phase 5 matrix/puncturing/erasure/profile work. Run the reference-laptop performance suite, full ordinary-workflow streaming test, clean-machine installs, and Windows CI before closing the phase gates.
+Collect recordings from other transmitters with published frames, and run the Windows workflows once. The dated sections at the end list what else remains.
 
 ## Documentation reconciliation (2026-09-29)
 
@@ -367,6 +367,200 @@ The scoped structural L5 mitigation is implemented and has focused positive/nega
   README with captions that distinguish candidate ranking, unverified mapping,
   and assumed raw-IQ sample rate.
 - Documentation-only change; no application tests were run.
+
+## Product phase 0, first slice: known-answer dataset (2026-12-29)
+
+Status: In progress.
+
+- Added `tools/dataset` (generator, independent GNU Radio simulation, build,
+  verify, cross-check, scorer), `corpus/dataset_lock.json`,
+  `corpus/dataset_baseline.json` and `docs/dataset.md`.
+- Built 5,700 signals (3,900 generated, 1,200 simulated, 600 unsupported);
+  verification found none missing or corrupt. Both layers agree above 0.999
+  without noise for all 15 supported types.
+- Scored the unchanged analyzer on the calibration half only. At 15 dB and above
+  it finds the right family for 33% of 690 signals and the symbol rate for 22%.
+  The held-out half has not been scored.
+- Gave the Intelsat 37e recording its sourced label (QPSK, 125 symbols/s). Its
+  manifest entry pointed to a file that was not in the project; it now points to
+  the WAV, whose samples match the published SigMF data hash. Two corpus tests
+  were updated to match.
+- Checks: full suite 221 passed, 7 skipped (no CUDA), 0 failed, in a Linux
+  container. Nothing was run on the development machine.
+- Remaining: download more public recordings, reproduce one published decode,
+  record public web receivers, and add real unsupported signals. No product code
+  changed in this slice.
+
+## Product phase 1, first fix: symbol rate (2026-12-29)
+
+Status: In progress.
+
+- Cause: the old search used a fixed 0.05-sample grid, wider than the spectral line
+  of a long signal. The same measurement on a finer grid went from 7% to 74% at
+  65,536 samples.
+- Replaced it with `cpp/src/estimation/symbol_rate.cpp`: isolate the occupied band,
+  form several nonlinear features, and find spectral lines over the local noise.
+- Calibration half at 15 dB and above: symbol rate 22% to 98.6%, family 33% to 57%.
+  Fresh signals outside both halves: 98.2% of 280. Held-out half not opened.
+- Intelsat 37e recording: 124.91 and 125.03 symbols/s at two positions in the file
+  (published: 125). The modulation answer there is still wrong (64- or 256-QAM).
+- Pipeline: a signal without a symbol rate is now a completed analysis with no
+  proposed modulation. It was reported as a failed stage.
+- Changed tests: the noise pipeline test now also checks the diagnostic, and the
+  rename test uses a modulated signal because a plain tone has no symbol rate.
+- Checks: full suite 235 passed, 7 skipped (no CUDA), 0 failed, in a Linux container. Nothing was run on the
+  development machine.
+- Next: the family decision (shaped PSK read as QAM or 8-FSK).
+
+## Product phase 1, second fix: signal type (2026-12-29)
+
+Status: In progress (phase 1 as a whole).
+
+- Replaced the old classifier with `cpp/src/estimation/modulation.cpp`. Shared spectral
+  helpers moved from `symbol_rate.cpp` to `spectral_tools.hpp`.
+- Calibration half at 15 dB and above: family 57% to 99.3%, exact type 20% to 89%,
+  confident answers on unsupported signals 4.5% to 0 of 200. Untouched fresh signals:
+  family 99.7% of 358; 1 of 320 unsupported signals named. Held-out half not opened.
+- Intelsat 37e: 20 of 24 windows of 16,384 samples read QPSK; the two positions checked before read 64- or 256-QAM. It was
+  used during development, so it is not an independent check.
+- Pipeline: a symbol rate without a recognizable type is a completed analysis with the
+  diagnostic `MODULATION_UNRESOLVED`, not a failed stage.
+- Checks: 28 new tests in `tests/test_modulation.py`; full suite 263 passed, 7 skipped
+  (no CUDA), 0 failed, in a Linux container. Nothing was run on the development machine.
+- Remaining: QAM order, short OQPSK signals, and signals below 10 dB. The receiver has
+  not been rescored with the new types.
+
+## Product phase 1, third step: correct bits (2026-12-29)
+
+Status: In progress (phase 1 as a whole).
+
+- Added a bit-by-bit scorer (`tools/dataset/bits.py`). It showed that the old receiver
+  reported a lock on 129 of 247 signals with more than 10% wrong bits.
+- Cause: one constant clock and carrier per window, no echo removal, and carrier choices
+  that power-law estimates cannot separate.
+- Added `cpp/src/receiver/tracking.cpp`; shared sampling code moved from
+  `modulation.cpp` to `symbol_sampler.hpp`. Signal-type scores did not change.
+- Untouched fresh signals at 15 dB and above, under 1% wrong bits: 50% to 87% of 230.
+  Wrong locks: 129 of 247 to 6 of 290. Held-out half not opened.
+- Changed test: two FSK tests now round the first sample offset to the nearest symbol,
+  because the new receiver reports symbol centers instead of the old interval start.
+- Checks: 30 new tests in `tests/test_receiver_tracking.py`; full suite 293 passed,
+  7 skipped (no CUDA), 0 failed, in a Linux container.
+- Development machine, on the version before this receiver: 253 passed, including all 7
+  CUDA tests; 11 failed and 6 skipped because GNU Radio is not installed there. The new
+  receiver has not been run there.
+- Remaining: 64-QAM and 256-QAM, GMSK and GFSK, and the phase ambiguity (phase 2).
+
+## Product phase 2, first step: frames settle the phase (2026-12-29)
+
+Status: In progress.
+
+- Problem: a carrier lock leaves 2, 4 or 8 equally good rotations. The pipeline always
+  used the first, and `CONFIRMED` was out of reach without a declared phase.
+- Added `signal_analysis/mapping.py`: decode every rotation and keep the one in which at
+  least two different frames of a declared profile have a valid checksum. If several
+  rotations pass, the mapping stays open. The native module now exposes
+  `constellation_map`.
+- The interleaver search used to scramble bits that were never interleaved, because the
+  best of about a hundred reorderings wins by chance. It now needs a clear win.
+- The frame profile window (it existed already) now accepts any marker of 2 to 32 bytes,
+  can remove a profile, and the result panel counts the confirmed frames.
+- Check on simulated framed signals (clean channel, 15 to 28 dB, random phase and rate, 12
+  frames): confirmed payloads for BPSK 14 of 14, QPSK 14, 8PSK 14, 16-QAM 13, 64-QAM 3. With wrong
+  checksums: 0 of 30 confirmed. No drift, echo or real recording was in this check.
+- Checks: new tests in `tests/test_mapping.py`; full suite 321 passed, 7 skipped (no
+  CUDA), 0 failed, in a Linux container. Not yet run on the development machine.
+- Remaining at that point: OQPSK, differential encoding, carrier aliases, frames of varying
+  length, and CCSDS Reed-Solomon.
+
+## Product phase 2, second step: more readings and satellite frames (2026-12-30)
+
+Status: In progress.
+
+- `mapping.py` now also tries OQPSK rail signs, differential decoding, and neighboring
+  carrier lines. Simulated framed signals confirmed (clean channel, 15 to 28 dB): 10 of 10
+  each for BPSK, QPSK, 8PSK, OQPSK, DBPSK and DQPSK, 16-QAM 9 of 10. Wrong checksums: 0 of 28.
+- Added `signal_analysis/ccsds.py` and the CCSDS field and roots in the native Reed-Solomon
+  code. Encoder output equals libfec (independent, public) in 400 of 400 random
+  messages, full and shortened, both parity lengths.
+- Finding: the scrambling sequence is itself a codeword at interleaving depths 1, 2, 4 and
+  8 (also 5 for the (255,239) code). The code cannot say whether such frames were
+  scrambled; the frame checksum or the user must.
+- Simulated recordings (clean channel, random rate, phase and carrier offset; 4 frames each, 4
+  recordings per case; with and without inner code): all frames confirmed and correct at
+  18 dB for BPSK, QPSK, 8PSK, OQPSK, DBPSK, DQPSK; at 12 dB all but 8PSK; at 8 dB only BPSK
+  and DBPSK. Random data behind the markers: 0 confirmed in 36 recordings.
+- Checks: new tests in `tests/test_ccsds.py` and `tests/test_mapping.py`; full suite 410 passed, 7 skipped
+  (no CUDA), 0 failed, in a Linux container; the native bitstream test passes. Not yet run
+  on the development machine.
+- Remaining: a real satellite recording, frames of varying length, soft Reed-Solomon use,
+  punctured, turbo and LDPC codes, and receiver lock below 12 dB.
+
+## Product phases 2 to 5: remaining software (2026-12-30)
+
+Status: In progress. The software is done; the open gates below need recordings, a
+Windows run, or people.
+
+Phase 2
+- Convolutional rates 1/2, 2/3, 3/4, 5/6 and 7/8. The encoder agrees with GNU Radio at all
+  five. Decoded bits are encoded again and compared, so random bits report no code.
+- Frozen negative suite, 10,000 windows: 0 confirmed frames (2 before), 0 errors. The gate
+  passes. The 95% upper bound for this suite is 0.03%. Weaker claims: signal type 2,494,
+  receiver lock 2,018, code 0, unconfirmed frame candidate 1,956.
+  Confirming needs a declared profile and the suite has none, so 505 of the windows with a
+  lock were also run with a strong and with a weak profile: 0 confirmed in both.
+
+Phase 3
+- GMSK and GFSK. MSK, GMSK and GFSK use a sequence detector.
+- Loss against theory: up to 0.2 dB for the linear types, about 0.6 dB for GMSK, and 0.7 to
+  1.2 dB for MSK and GFSK. The 1 dB gate is therefore not met in every MSK and GFSK case.
+- A 50 ppm clock error and 2% rate drift over 262,144 samples hold for all types, except one
+  OQPSK signal at 10 dB that slipped (25% wrong bits).
+- Fresh signals at 15 dB and above (20 per type): 91.85% below 1% wrong bits; every type
+  100% except 64-QAM (62%) and 256-QAM (17%). 1.4% of locks were bad.
+- Confidence, shown against actually right on fresh signals: 0.13/0.09, 0.44/0.50, 0.69/0.76,
+  0.87/0.89, 0.92/0.94, 0.99/0.99.
+- Real recording: 90 Intelsat 37e packets with a valid CRC-32, of about 222 bursts.
+- Second transmitter: the Blue Ghost Moon lander, recorded by CAMRAS on 2 March 2025
+  (`bgm1_2025_03_02_08_24_46_2251.115MHz_0.10Msps_ci16_le`, <https://data.camras.nl/bgm1-landing/>).
+  GMSK and 15,625 symbols/s were found without help. With the profile `CCSDS_K7_RS_255_223`, the
+  whole file (18 minutes, 10 min 10 s of work) gave 939 frames. After undoing the byte order that the
+  lander uses, 938 have a valid CRC-16, and 929 equal the frames
+  [published by Daniel Estévez](https://destevez.net/2025/03/decoding-bgm-1-gmsk-telemetry) byte for byte.
+  His article states 15,360 baud; the recording shows 15,625.
+- The band finder change left all 360 fresh generated signals unchanged. With the edges filtered
+  off, 178 of 199 were right at 15 dB and above before and after; below that, more improved than got worse.
+- The Danuri file of 7 August 2022 cannot be decoded: averaged over the file, its data signal
+  has a symbol SNR of about -12 dB.
+
+Phase 4
+- 134,366,592 complex64 samples (1 GB): 660 s, 199 MiB extra memory, first scan 1.2 s, all 516
+  pieces and all 96,000 frames. Cancelling takes under 0.5 s. A resumed run gives the same report.
+
+Phase 5
+- GNU Radio is optional. A window takes 6.6 s instead of 34 s.
+- Sample recording, user guide, status and signal lists, wrong-result form.
+- The Linux wheel decoded the sample in a clean environment, and so did the app folder
+  without Python on the path. The Windows and Linux workflows have not run yet.
+
+Checks
+- Full Python suite: 486 passed, 8 skipped with GNU Radio; 475 passed, 19 skipped without.
+  No CUDA in either run.
+- C++ tests: 5 of 5, also with address and undefined-behavior checks. `test_phase4` had failed
+  since the tracking receiver was added, unnoticed until now. It expected a phase
+  reference alone to fix the bits of a signal that turns exactly 90 degrees per symbol. That
+  cannot be known, because a different carrier gives the same samples. The test now uses
+  random symbols with a declared carrier, and checks that a phase alone stays unverified.
+- On the development machine (RTX 3050), with the Blue Ghost change: 487 passed, 13 skipped, and all
+  five C++ tests.
+
+Open
+- Phase 0: a third recording with known frames, a KiwiSDR set, real recordings without a signal.
+- Phase 3: payloads from three recordings and two transmitters (now two of each).
+- Phase 5: first Windows run, and a new user following the guide.
+- Unused code still in place, for the owner to decide: the experimental ML classifier, and the
+  older `classifier.py`, `features.py`, `hypotheses.py`, `rate_estimation.py` and
+  `synchronization.py`, which only tests use.
 
 ## Update rules
 

@@ -131,13 +131,16 @@ template <typename Value>
 
 class Gf256 final {
 public:
-    Gf256() {
+    // Powers and logarithms are taken to the base x^step.
+    Gf256(const std::uint16_t polynomial, const unsigned step) {
         std::uint16_t value = 1U;
         for (std::size_t index = 0; index < 255U; ++index) {
             exp_[index] = static_cast<std::uint8_t>(value);
             log_[value] = static_cast<std::uint8_t>(index);
-            value <<= 1U;
-            if ((value & 0x100U) != 0U) value ^= 0x11dU;
+            for (unsigned turn = 0U; turn < step; ++turn) {
+                value <<= 1U;
+                if ((value & 0x100U) != 0U) value ^= polynomial;
+            }
         }
         for (std::size_t index = 255U; index < exp_.size(); ++index) exp_[index] = exp_[index - 255U];
     }
@@ -162,44 +165,54 @@ private:
     std::array<std::uint8_t, 256U> log_{};
 };
 
-[[nodiscard]] const Gf256& gf() { static const Gf256 field; return field; }
+struct RsCode { const Gf256& field; std::size_t first_root; };
+
+// The satellite standard (CCSDS 131.0-B) uses its own field and roots a^(11 j), centered on j = 127.5.
+[[nodiscard]] RsCode code_for(const ReedSolomonConfig& config) {
+    static const Gf256 common(0x11dU, 1U);
+    static const Gf256 satellite(0x187U, 11U);
+    if (config.ccsds) return {satellite, 128U - (config.n - config.k) / 2U};
+    return {common, 0U};
+}
 
 [[nodiscard]] std::vector<std::uint8_t> generator(const ReedSolomonConfig& config) {
+    const auto [field, first_root] = code_for(config);
     std::vector<std::uint8_t> polynomial{1U};
     for (std::size_t root = 0; root < config.n - config.k; ++root) {
         std::vector<std::uint8_t> next(polynomial.size() + 1U, 0U);
         for (std::size_t index = 0; index < polynomial.size(); ++index) {
             next[index] ^= polynomial[index];
-            next[index + 1U] ^= gf().multiply(polynomial[index], gf().power_alpha(root));
+            next[index + 1U] ^= field.multiply(polynomial[index], field.power_alpha(first_root + root));
         }
         polynomial = std::move(next);
     }
     return polynomial;
 }
 
-[[nodiscard]] std::vector<std::uint8_t> syndromes(const std::span<const std::uint8_t> word, const std::size_t count) {
+[[nodiscard]] std::vector<std::uint8_t> syndromes(const RsCode& code, const std::span<const std::uint8_t> word, const std::size_t count) {
+    const auto [field, first_root] = code;
     std::vector<std::uint8_t> values(count, 0U);
     for (std::size_t root = 0; root < count; ++root) {
         std::uint8_t total = 0U;
-        const auto point = gf().power_alpha(root);
-        for (const auto value : word) total = gf().multiply(total, point) ^ value;
+        const auto point = field.power_alpha(first_root + root);
+        for (const auto value : word) total = field.multiply(total, point) ^ value;
         values[root] = total;
     }
     return values;
 }
 
-[[nodiscard]] std::vector<std::uint8_t> berlekamp_massey(const std::span<const std::uint8_t> syndrome) {
+[[nodiscard]] std::vector<std::uint8_t> berlekamp_massey(const Gf256& field, const std::span<const std::uint8_t> syndrome) {
     std::vector<std::uint8_t> locator{1U}, previous{1U};
     std::size_t degree = 0U, shift = 1U;
     std::uint8_t previous_discrepancy = 1U;
     for (std::size_t index = 0; index < syndrome.size(); ++index) {
         std::uint8_t discrepancy = syndrome[index];
-        for (std::size_t order = 1U; order <= degree; ++order) discrepancy ^= gf().multiply(locator[order], syndrome[index - order]);
+        for (std::size_t order = 1U; order <= degree; ++order) discrepancy ^= field.multiply(locator[order], syndrome[index - order]);
         if (discrepancy == 0U) { ++shift; continue; }
         const auto saved = locator;
-        const auto scale = gf().divide(discrepancy, previous_discrepancy);
+        const auto scale = field.divide(discrepancy, previous_discrepancy);
         if (locator.size() < previous.size() + shift) locator.resize(previous.size() + shift, 0U);
-        for (std::size_t item = 0; item < previous.size(); ++item) locator[item + shift] ^= gf().multiply(scale, previous[item]);
+        for (std::size_t item = 0; item < previous.size(); ++item) locator[item + shift] ^= field.multiply(scale, previous[item]);
         if (2U * degree <= index) {
             degree = index + 1U - degree;
             previous = std::move(saved);
@@ -211,13 +224,13 @@ private:
     return locator;
 }
 
-[[nodiscard]] std::uint8_t evaluate_ascending(const std::span<const std::uint8_t> polynomial, const std::uint8_t point) {
+[[nodiscard]] std::uint8_t evaluate_ascending(const Gf256& field, const std::span<const std::uint8_t> polynomial, const std::uint8_t point) {
     std::uint8_t total = 0U;
-    for (auto iterator = polynomial.rbegin(); iterator != polynomial.rend(); ++iterator) total = gf().multiply(total, point) ^ *iterator;
+    for (auto iterator = polynomial.rbegin(); iterator != polynomial.rend(); ++iterator) total = field.multiply(total, point) ^ *iterator;
     return total;
 }
 
-[[nodiscard]] bool solve_vandermonde(std::vector<std::vector<std::uint8_t>> matrix,
+[[nodiscard]] bool solve_vandermonde(const Gf256& field, std::vector<std::vector<std::uint8_t>> matrix,
                                      std::vector<std::uint8_t> values, std::vector<std::uint8_t>& solution) {
     const auto size = matrix.size();
     for (std::size_t pivot = 0; pivot < size; ++pivot) {
@@ -225,14 +238,14 @@ private:
         while (source < size && matrix[source][pivot] == 0U) ++source;
         if (source == size) return false;
         if (source != pivot) { std::swap(matrix[source], matrix[pivot]); std::swap(values[source], values[pivot]); }
-        const auto inverse = gf().inverse(matrix[pivot][pivot]);
-        for (std::size_t column = pivot; column < size; ++column) matrix[pivot][column] = gf().multiply(matrix[pivot][column], inverse);
-        values[pivot] = gf().multiply(values[pivot], inverse);
+        const auto inverse = field.inverse(matrix[pivot][pivot]);
+        for (std::size_t column = pivot; column < size; ++column) matrix[pivot][column] = field.multiply(matrix[pivot][column], inverse);
+        values[pivot] = field.multiply(values[pivot], inverse);
         for (std::size_t row = 0; row < size; ++row) {
             if (row == pivot || matrix[row][pivot] == 0U) continue;
             const auto scale = matrix[row][pivot];
-            for (std::size_t column = pivot; column < size; ++column) matrix[row][column] ^= gf().multiply(scale, matrix[pivot][column]);
-            values[row] ^= gf().multiply(scale, values[pivot]);
+            for (std::size_t column = pivot; column < size; ++column) matrix[row][column] ^= field.multiply(scale, matrix[pivot][column]);
+            values[row] ^= field.multiply(scale, values[pivot]);
         }
     }
     solution = std::move(values);
@@ -342,11 +355,12 @@ std::vector<std::uint8_t> encode_reed_solomon(const std::span<const std::uint8_t
     if (message.size() != config.k) throw std::invalid_argument("RS encoder requires exactly k message bytes");
     auto output = std::vector<std::uint8_t>(message.begin(), message.end());
     output.resize(config.n, 0U);
+    const auto& field = code_for(config).field;
     const auto polynomial = generator(config);
     for (std::size_t index = 0; index < config.k; ++index) {
         const auto coefficient = output[index];
         if (coefficient == 0U) continue;
-        for (std::size_t term = 1U; term < polynomial.size(); ++term) output[index + term] ^= gf().multiply(polynomial[term], coefficient);
+        for (std::size_t term = 1U; term < polynomial.size(); ++term) output[index + term] ^= field.multiply(polynomial[term], coefficient);
     }
     std::copy(message.begin(), message.end(), output.begin());
     return output;
@@ -361,13 +375,15 @@ ReedSolomonResult decode_reed_solomon(const std::span<const std::uint8_t> bytes,
     if (result.residual_bytes != 0U) result.diagnostics.push_back(diagnostic(core::Severity::warning, "RS_RESIDUAL_BYTES", "Trailing bytes do not form a complete RS codeword and were not decoded.", std::to_string(result.residual_bytes)));
     if (full_blocks == 0U) { result.diagnostics.push_back(diagnostic(core::Severity::warning, "RS_INSUFFICIENT_DATA", "No complete RS codeword was available.")); return result; }
     const auto parity = config.n - config.k;
+    const auto code = code_for(config);
+    const auto& field = code.field;
     bool all_valid = true;
     for (std::size_t block = 0; block < full_blocks; ++block) {
         std::vector<std::uint8_t> word(bytes.begin() + static_cast<std::ptrdiff_t>(block * config.n), bytes.begin() + static_cast<std::ptrdiff_t>((block + 1U) * config.n));
-        const auto syndrome = syndromes(word, parity);
+        const auto syndrome = syndromes(code, word, parity);
         result.syndrome_weight += static_cast<std::size_t>(std::count_if(syndrome.begin(), syndrome.end(), [](const auto value) { return value != 0U; }));
         if (std::all_of(syndrome.begin(), syndrome.end(), [](const auto value) { return value == 0U; })) { result.decoded_bytes->insert(result.decoded_bytes->end(), word.begin(), word.begin() + static_cast<std::ptrdiff_t>(config.k)); continue; }
-        const auto locator = berlekamp_massey(syndrome);
+        const auto locator = berlekamp_massey(field, syndrome);
         const auto errors = locator.size() - 1U;
         if (errors == 0U || errors > parity / 2U) {
             all_valid = false;
@@ -377,8 +393,8 @@ ReedSolomonResult decode_reed_solomon(const std::span<const std::uint8_t> bytes,
         std::vector<std::size_t> locations;
         std::vector<std::uint8_t> locators;
         for (std::size_t exponent = 0; exponent < config.n; ++exponent) {
-            const auto x = gf().power_alpha((255U - exponent) % 255U);
-            if (evaluate_ascending(locator, x) == 0U) { locations.push_back(config.n - 1U - exponent); locators.push_back(gf().power_alpha(exponent)); }
+            const auto x = field.power_alpha((255U - exponent) % 255U);
+            if (evaluate_ascending(field, locator, x) == 0U) { locations.push_back(config.n - 1U - exponent); locators.push_back(field.power_alpha(exponent)); }
         }
         if (locations.size() != errors) {
             all_valid = false;
@@ -386,15 +402,15 @@ ReedSolomonResult decode_reed_solomon(const std::span<const std::uint8_t> bytes,
             continue;
         }
         std::vector<std::vector<std::uint8_t>> matrix(errors, std::vector<std::uint8_t>(errors, 0U));
-        for (std::size_t row = 0; row < errors; ++row) for (std::size_t column = 0; column < errors; ++column) matrix[row][column] = row == 0U ? 1U : gf().multiply(matrix[row - 1U][column], locators[column]);
+        for (std::size_t row = 0; row < errors; ++row) for (std::size_t column = 0; column < errors; ++column) matrix[row][column] = row == 0U ? 1U : field.multiply(matrix[row - 1U][column], locators[column]);
         std::vector<std::uint8_t> magnitudes;
-        if (!solve_vandermonde(std::move(matrix), std::vector<std::uint8_t>(syndrome.begin(), syndrome.begin() + static_cast<std::ptrdiff_t>(errors)), magnitudes)) {
+        if (!solve_vandermonde(field, std::move(matrix), std::vector<std::uint8_t>(syndrome.begin(), syndrome.begin() + static_cast<std::ptrdiff_t>(errors)), magnitudes)) {
             all_valid = false;
             result.diagnostics.push_back(diagnostic(core::Severity::error, "RS_MAGNITUDE_SOLVE_FAILED", "Could not solve the RS error-magnitude system."));
             continue;
         }
-        for (std::size_t index = 0; index < errors; ++index) word[locations[index]] ^= magnitudes[index];
-        const auto verified = syndromes(word, parity);
+        for (std::size_t index = 0; index < errors; ++index) word[locations[index]] ^= field.divide(magnitudes[index], field.power_alpha(code.first_root * (config.n - 1U - locations[index])));
+        const auto verified = syndromes(code, word, parity);
         if (!std::all_of(verified.begin(), verified.end(), [](const auto value) { return value == 0U; })) {
             all_valid = false;
             result.diagnostics.push_back(diagnostic(core::Severity::error, "RS_DECODE_FAILED", "Syndromes remained non-zero after correction."));

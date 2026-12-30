@@ -1,6 +1,7 @@
 import sys
 import numpy as np
-from dataclasses import fields, is_dataclass
+import json
+from dataclasses import fields, is_dataclass, replace
 from pathlib import Path
 from typing import Optional
 
@@ -45,8 +46,12 @@ from .models import (SignalRecording, SourceFormat, MetadataValue,
 from .loaders import RawIQConfig
 from .measurements import compute_psd, compute_spectrogram
 from .pipeline import run_full_pipeline
+from .correlation import BUILTIN_SYNC_WORDS, marker_pattern
+from .framing import read_frame_profiles
+from .release import SAMPLE
 from .jobs.analysis_job import AnalysisJob, JobState
-from .workflow import AnalysisRequest, ProductionAnalysisResult, run_production_analysis
+from .whole_file import WholeFileResult, analyze_whole_file, describe
+from .workflow import AnalysisRequest, ProductionAnalysisResult, open_recording_source, run_production_analysis
 from .demo import demo_catalog, get_demo, reveal_ground_truth
 
 def _format_hz(hz: float) -> str:
@@ -151,28 +156,38 @@ if HAS_QT:
     class FrameProfileDialog(QDialog):
         """Collect one explicit framing profile without guessing protocol fields."""
 
+        OWN_MARKER = "OWN_MARKER"
+        CLEARED = 2
+
         def __init__(self, profile=None, parent=None):
             super().__init__(parent)
             self.setWindowTitle("Frame Verification Profile")
             layout = QFormLayout(self)
             self.header_combo = QComboBox()
-            self.header_combo.addItems(["HDLC_FLAG", "CCSDS_ASM_32", "BARKER_11"])
+            self.header_combo.addItems([pattern.name for pattern in BUILTIN_SYNC_WORDS] + [self.OWN_MARKER])
+            self.header_hex_edit = QLineEdit()
+            self.header_hex_edit.setPlaceholderText("for example EB90")
+            self.header_combo.currentTextChanged.connect(
+                lambda text: self.header_hex_edit.setEnabled(text == self.OWN_MARKER))
+            self.header_hex_edit.setEnabled(False)
             self.payload_bytes_edit = QLineEdit("64")
             self.crc_combo = QComboBox()
             self.crc_combo.addItems([
-                "CRC-8", "CRC-16/CCITT-FALSE", "CRC-16/IBM", "CRC-32/IEEE",
+                "CRC-8", "CRC-16/CCITT-FALSE", "CRC-16/IBM", "CRC-32/IEEE", "CRC-32/IEEE-MSB",
             ])
             self.minimum_frames_edit = QLineEdit("2")
             if profile:
                 header_index = self.header_combo.findText(str(profile.get("header_name", "")))
                 if header_index >= 0:
                     self.header_combo.setCurrentIndex(header_index)
+                self.header_hex_edit.setText(str(profile.get("header_hex", "")))
                 self.payload_bytes_edit.setText(str(profile.get("payload_bytes", "")))
                 crc_index = self.crc_combo.findText(str(profile.get("crc_name", "")))
                 if crc_index >= 0:
                     self.crc_combo.setCurrentIndex(crc_index)
                 self.minimum_frames_edit.setText(str(profile.get("minimum_valid_frames", 2)))
             layout.addRow("Sync marker:", self.header_combo)
+            layout.addRow("Own marker (hex):", self.header_hex_edit)
             layout.addRow("Fixed payload bytes:", self.payload_bytes_edit)
             layout.addRow("CRC:", self.crc_combo)
             layout.addRow("Minimum distinct frames:", self.minimum_frames_edit)
@@ -180,6 +195,9 @@ if HAS_QT:
             buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
             buttons.accepted.connect(self.accept)
             buttons.rejected.connect(self.reject)
+            if profile:
+                clear = buttons.addButton("Remove profile", QDialogButtonBox.ButtonRole.ActionRole)
+                clear.clicked.connect(lambda: self.done(self.CLEARED))
             layout.addRow(buttons)
 
         def profile(self) -> dict:
@@ -192,13 +210,86 @@ if HAS_QT:
                 raise ValueError("fixed payload bytes must be positive")
             if minimum_valid_frames < 2:
                 raise ValueError("at least two distinct frame observations are required")
-            return {
+            profile = {
                 "header_name": self.header_combo.currentText(),
                 "payload_bytes": payload_bytes,
                 "crc_name": self.crc_combo.currentText(),
                 "minimum_valid_frames": minimum_valid_frames,
                 "strict_next_header_boundary": True,
             }
+            if profile["header_name"] == self.OWN_MARKER:
+                profile["header_hex"] = self.header_hex_edit.text().strip()
+                if marker_pattern(profile) is None:
+                    raise ValueError("enter your own marker in hexadecimal")
+            return profile
+
+    class SampleRangeDialog(QDialog):
+        """Which samples of the recording to analyze. The whole file unless changed."""
+
+        def __init__(self, sample_count: int, parent=None):
+            super().__init__(parent)
+            self.setWindowTitle("Analyze whole file")
+            self.sample_count = sample_count
+            layout = QFormLayout(self)
+            self.start_edit = QLineEdit("0")
+            self.end_edit = QLineEdit(str(sample_count))
+            layout.addRow("From sample:", self.start_edit)
+            layout.addRow("To sample:", self.end_edit)
+            buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+            buttons.accepted.connect(self.accept)
+            buttons.rejected.connect(self.reject)
+            layout.addRow(buttons)
+
+        def range(self) -> tuple:
+            try:
+                start, end = int(self.start_edit.text()), int(self.end_edit.text())
+            except ValueError as exc:
+                raise ValueError("the first and last sample must be whole numbers") from exc
+            if not 0 <= start < end <= self.sample_count:
+                raise ValueError(f"choose samples between 0 and {self.sample_count}")
+            return start, end
+
+    class WholeFileDialog(QDialog):
+        """The outcome of a whole-file analysis: summary, every frame, and a way to save both."""
+
+        SHOWN = 5000
+
+        def __init__(self, report: dict, parent=None):
+            super().__init__(parent)
+            self.report = report
+            self.setWindowTitle("Whole file")
+            self.resize(900, 600)
+            layout = QVBoxLayout(self)
+            summary = QLabel(describe({**report, "frames": [], "confirmed_frames": 0}).rsplit("\n", 1)[0])
+            summary.setWordWrap(True)
+            layout.addWidget(summary)
+            frames = report["frames"]
+            unproven = len(frames) - report["confirmed_frames"]
+            layout.addWidget(QLabel(
+                f"{report['confirmed_frames']} confirmed frames, {unproven} not proven"
+                + (f" (first {self.SHOWN} shown, all in the saved report)" if len(frames) > self.SHOWN else "")))
+            self.table = QTableWidget(min(len(frames), self.SHOWN), 4)
+            self.table.setHorizontalHeaderLabels(["Sample", "Profile", "Status", "Payload (hex)"])
+            self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+            for row, frame in enumerate(frames[:self.SHOWN]):
+                sample = "" if frame["sample"] is None else f"{frame['sample']:,}"
+                for column, text in enumerate([sample, frame["profile"], frame["status"], frame["payload_hex"]]):
+                    self.table.setItem(row, column, QTableWidgetItem(text))
+            layout.addWidget(self.table)
+            save = QPushButton("Save report…")
+            save.clicked.connect(self._ask_and_save)
+            layout.addWidget(save)
+
+        def _ask_and_save(self) -> None:
+            path, _ = QFileDialog.getSaveFileName(self, "Save report", "whole-file-report.json", "JSON (*.json)")
+            if path:
+                try:
+                    self.save(path)
+                except OSError as exc:
+                    QMessageBox.critical(self, "Report not saved", str(exc))
+
+        def save(self, path: str) -> None:
+            Path(path).write_text(json.dumps(self.report, indent=2), encoding="utf-8")
 
     class MetadataSidebar(QScrollArea):
         def __init__(self, parent=None):
@@ -217,8 +308,8 @@ if HAS_QT:
             
             self.hyp_section = CollapsibleSection("▼ Hypothesis Ranking (Phase 2)")
             self.layout.addWidget(self.hyp_section)
-            self.hyp_table = QTableWidget(0, 3)
-            self.hyp_table.setHorizontalHeaderLabels(["Label", "Score", "Tier"])
+            self.hyp_table = QTableWidget(0, 4)
+            self.hyp_table.setHorizontalHeaderLabels(["Label", "Score", "Tier", "Confidence"])
             self.hyp_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
             self.hyp_section.addWidget(self.hyp_table)
             
@@ -256,7 +347,7 @@ if HAS_QT:
             _require_fields(recording, "source_format", "semantic_type", "samples", "sample_rate_hz", "center_frequency_hz", "diagnostics")
             _require_fields(pipe_res, "diagnostics", "parameter_analysis", "all_hypotheses", "hypothesis_status", "sync_status", "demod_result", "fec_status", "deint_result", "fec_result", "framing_status", "frame_structure")
             for hypothesis in pipe_res.all_hypotheses:
-                _require_fields(hypothesis, "label", "status", "score", "quality_tier")
+                _require_fields(hypothesis, "label", "status", "score", "quality_tier", "confidence")
             if pipe_res.demod_result is not None:
                 _require_fields(pipe_res.demod_result, "sync_result", "hypothesis_confirmed", "hard_bits")
                 _require_fields(pipe_res.demod_result.sync_result, "acquisition_status", "mapping_status", "cfo_estimate", "cfo_unit", "lock_quality_metric", "evm_percent", "unresolved_phase_rotations")
@@ -294,15 +385,18 @@ if HAS_QT:
                 bandwidth = analysis.get("occupied_bandwidth", {})
                 snr = analysis.get("snr", {})
                 if rate.get("value") is not None:
-                    details += f"<b>Estimated Symbol Rate:</b> {rate['value']:.3g} {rate.get('unit', '')} [{rate.get('validity', '')}]<br>"
+                    details += f"<b>Estimated Symbol Rate:</b> {rate['value']:.6g} {rate.get('unit', '')} [{rate.get('validity', '')}]<br>"
                 if bandwidth.get("value") is not None:
                     details += f"<b>Occupied Bandwidth:</b> {bandwidth['value']:.3g} {bandwidth.get('unit', '')}<br>"
                 if snr.get("value") is not None:
                     details += f"<b>Estimated SNR:</b> {snr['value']:.1f} dB [{snr.get('validity', '')}]<br>"
             
-            if recording.diagnostics:
+            # What settled, or failed to settle, the bit mapping belongs next to the import notes.
+            shown = list(recording.diagnostics) + [d for d in pipe_res.diagnostics if d.code.startswith("PHASE_")]
+            shown += [d for d in (pipe_res.fec_result.diagnostics if pipe_res.fec_result else []) if d.code.startswith("CCSDS_")]
+            if shown:
                 details += "<b>Diagnostics:</b><br>"
-                for d in recording.diagnostics:
+                for d in shown:
                     color = "red" if d.severity.name == "ERROR" else "orange" if d.severity.name == "WARNING" else "gray"
                     details += f" - <span style='color: {color}'>[{d.severity.value}]</span> {d.code}: {d.message}<br>"
             self.meta_text.setText(details)
@@ -320,6 +414,7 @@ if HAS_QT:
                 self.hyp_table.setItem(r, 0, QTableWidgetItem(f"{h.label} [{h.status.value}]"))
                 self.hyp_table.setItem(r, 1, QTableWidgetItem(f"{h.score:.2f}"))
                 self.hyp_table.setItem(r, 2, QTableWidgetItem(str(h.quality_tier)))
+                self.hyp_table.setItem(r, 3, QTableWidgetItem("" if h.confidence is None else f"{h.confidence:.0%}"))
                 
             self.hyp_section.setExpanded(pipe_res.hypothesis_status != PipelineStageStatus.NOT_ATTEMPTED)
                 
@@ -376,7 +471,7 @@ if HAS_QT:
                     f"<b>Payload Length:</b> {fs.payload_length_bits} bits<br>"
                     f"<b>CRC Type:</b> {crc_name}<br>"
                     f"<b>Evidence Status:</b> {fs.status.value}<br>"
-                    f"<b>Valid Frames:</b> profile evidence required"
+                    f"<b>Valid Frames:</b> {pipe_res.confirmed_frames or 'none confirmed'}"
                 )
             else:
                 self.framing_text.setText(format_stage_status(pipe_res.framing_status, pipe_res.fec_status))
@@ -389,6 +484,8 @@ if HAS_QT:
                 start = pipe_res.frame_structure.payload_start_bit
                 end = start + (pipe_res.frame_structure.payload_length_bits or len(pipe_res.fec_result.decoded_bits))
                 final_bits = pipe_res.fec_result.decoded_bits[start:end]
+                if pipe_res.frame_structure.payload is not None:
+                    final_bits = pipe_res.frame_structure.payload
             elif pipe_res.fec_result is not None and len(pipe_res.fec_result.decoded_bits) > 0:
                 final_bits = pipe_res.fec_result.decoded_bits
             elif pipe_res.demod_result is not None:
@@ -409,7 +506,7 @@ if HAS_QT:
     class MainWindow(QMainWindow):
         def __init__(self):
             super().__init__()
-            self.setWindowTitle("Signal Analysis MVP")
+            self.setWindowTitle("Signal Analysis")
             self.resize(1200, 800)
             
             self._last_wav_mode_idx = 0
@@ -460,6 +557,9 @@ if HAS_QT:
             self.open_btn.clicked.connect(self.open_file)
             self.sidebar_layout.addWidget(self.open_btn)
             
+            self.sample_btn = QPushButton("Open the sample recording")
+            self.sample_btn.clicked.connect(self.open_sample)
+            self.sidebar_layout.addWidget(self.sample_btn)
             self.demo_btn = QPushButton("Demo Mode...")
             self.demo_btn.clicked.connect(self.show_demo_mode)
             self.sidebar_layout.addWidget(self.demo_btn)
@@ -470,11 +570,34 @@ if HAS_QT:
             self.fec_profile.addItem("FEC: Reed-Solomon (255,223)", "RS_255_223")
             self.fec_profile.addItem("FEC: Concatenated K=7 + RS", "CONCATENATED_K7_RS_255_223")
             self.fec_profile.addItem("FEC: LDPC", "LDPC")
+            self.fec_profile.addItem("FEC: Satellite (CCSDS) RS (255,223)", "CCSDS_RS_255_223")
+            self.fec_profile.addItem("FEC: Satellite (CCSDS) RS (255,239)", "CCSDS_RS_255_239")
+            self.fec_profile.addItem("FEC: Satellite (CCSDS) K=7 + RS (255,223)", "CCSDS_K7_RS_255_223")
+            self.fec_profile.addItem("FEC: Satellite (CCSDS) K=7 + RS (255,239)", "CCSDS_K7_RS_255_239")
             self.sidebar_layout.addWidget(self.fec_profile)
+            self.scrambler = QComboBox()
+            self.scrambler.addItem("Satellite scrambler: detect", None)
+            self.scrambler.addItem("Satellite scrambler: on", True)
+            self.scrambler.addItem("Satellite scrambler: off", False)
+            self.scrambler.setVisible(False)
+            self.fec_profile.currentIndexChanged.connect(
+                lambda _: self.scrambler.setVisible(self.fec_profile.currentData().startswith("CCSDS_")))
+            self.sidebar_layout.addWidget(self.scrambler)
+            self.convolutional_rate = QComboBox()
+            for rate in ("1/2", "2/3", "3/4", "5/6", "7/8"):
+                self.convolutional_rate.addItem(f"K=7 code rate: {rate}", rate)
+            self.convolutional_rate.addItem("K=7 code rate: detect", "detect")
+            self.convolutional_rate.setVisible(False)
+            self.fec_profile.currentIndexChanged.connect(
+                lambda _: self.convolutional_rate.setVisible("K7" in self.fec_profile.currentData()))
+            self.sidebar_layout.addWidget(self.convolutional_rate)
 
             self.frame_profile_btn = QPushButton("Configure frame profile…")
             self.frame_profile_btn.clicked.connect(self.configure_frame_profile)
             self.sidebar_layout.addWidget(self.frame_profile_btn)
+            self.load_profiles_btn = QPushButton("Load frame profiles…")
+            self.load_profiles_btn.clicked.connect(self._ask_for_profiles)
+            self.sidebar_layout.addWidget(self.load_profiles_btn)
             self.frame_profile_label = QLabel("Frame verification: exploratory headers only")
             self.frame_profile_label.setWordWrap(True)
             self.sidebar_layout.addWidget(self.frame_profile_label)
@@ -485,14 +608,21 @@ if HAS_QT:
             self.job_progress.setRange(0, 100)
             self.job_progress.setValue(0)
             self.sidebar_layout.addWidget(self.job_progress)
+            self.whole_file_btn = QPushButton("Analyze whole file…")
+            self.whole_file_btn.setEnabled(False)
+            self.whole_file_btn.clicked.connect(lambda: self.analyze_whole_file())
+            self.sidebar_layout.addWidget(self.whole_file_btn)
             self.cancel_btn = QPushButton("Cancel analysis")
             self.cancel_btn.setEnabled(False)
             self.cancel_btn.clicked.connect(self.cancel_active_analysis)
             self.sidebar_layout.addWidget(self.cancel_btn)
 
+            self._opened_request: AnalysisRequest | None = None
+            self.whole_file_window: WholeFileDialog | None = None
             self._active_job: AnalysisJob[ProductionAnalysisResult] | None = None
             self._active_request: AnalysisRequest | None = None
             self._frame_profile: dict | None = None
+            self._loaded_profiles: list | None = None
             self._analysis_generation = 0
             self._job_timer = QTimer(self)
             self._job_timer.setInterval(40)
@@ -541,23 +671,54 @@ if HAS_QT:
                 else:
                     QMessageBox.warning(self, "Missing Fixture", f"Fixture not found at {fixture.path}")
 
+        def open_sample(self) -> None:
+            self.load_frame_profiles(str(SAMPLE.with_name("sample_profiles.json")))
+            self.open_file(str(SAMPLE), force_stereo_iq=True)
+
+        def _ask_for_profiles(self) -> None:
+            path, _ = QFileDialog.getOpenFileName(self, "Load frame profiles", "", "JSON (*.json)")
+            if path:
+                try:
+                    self.load_frame_profiles(path)
+                except (OSError, ValueError) as exc:
+                    QMessageBox.warning(self, "Frame profiles not loaded", str(exc))
+
+        def load_frame_profiles(self, path: str) -> None:
+            """Use a list of profiles from a file, the same format as the command line takes."""
+            profiles = read_frame_profiles(path)
+            self._loaded_profiles, self._frame_profile = profiles, None
+            self.frame_profile_label.setText(
+                f"Frame verification: {len(profiles)} profiles from {Path(path).name}")
+
         def configure_frame_profile(self) -> None:
             dialog = FrameProfileDialog(self._frame_profile, self)
-            if dialog.exec() != QDialog.Accepted:
+            answer = dialog.exec()
+            if answer == FrameProfileDialog.CLEARED:
+                self._frame_profile = self._loaded_profiles = None
+                self.frame_profile_label.setText("Frame verification: exploratory headers only")
+                return
+            if answer != QDialog.Accepted:
                 return
             try:
                 self._frame_profile = dialog.profile()
             except ValueError as exc:
                 QMessageBox.warning(self, "Invalid frame profile", str(exc))
                 return
+            self._loaded_profiles = None
             profile = self._frame_profile
             self.frame_profile_label.setText(
                 "Frame verification: "
-                f"{profile['header_name']}, {profile['payload_bytes']} B, {profile['crc_name']}"
+                f"{profile.get('header_hex') or profile['header_name']}, {profile['payload_bytes']} B, {profile['crc_name']}"
             )
 
         def _selected_pipeline_config(self) -> dict:
             config = {"fec_profile": self.fec_profile.currentData()}
+            if config["fec_profile"].startswith("CCSDS_"):
+                config["ccsds"] = {"scrambled": self.scrambler.currentData()}
+            if "K7" in config["fec_profile"]:
+                config["convolutional_rate"] = self.convolutional_rate.currentData()
+            if self._loaded_profiles is not None:
+                config["frame_profiles"] = [dict(profile) for profile in self._loaded_profiles]
             if self._frame_profile is not None:
                 config["frame_profiles"] = [dict(self._frame_profile)]
             return config
@@ -572,11 +733,37 @@ if HAS_QT:
                 lambda cancellation, progress: run_production_analysis(request, cancellation, progress)
             ).start()
             self.open_btn.setEnabled(False)
+            self._show_running(f"Analysis: loading {request.path.name}")
+
+        def _show_running(self, text: str) -> None:
             self.demo_btn.setEnabled(False)
+            self.sample_btn.setEnabled(False)
+            self.whole_file_btn.setEnabled(False)
             self.cancel_btn.setEnabled(True)
             self.job_progress.setValue(0)
-            self.job_status.setText(f"Analysis: loading {request.path.name}")
+            self.job_status.setText(text)
             self._job_timer.start()
+
+        def analyze_whole_file(self, ask: bool = True) -> None:
+            """Decode the whole opened file, or a part of it, with the settings chosen now."""
+            if self._opened_request is None:
+                return
+            request = replace(self._opened_request, pipeline_config=self._selected_pipeline_config())
+            try:
+                source = open_recording_source(request)
+                start, end = 0, source.description.sample_count
+                if ask:
+                    dialog = SampleRangeDialog(end, self)
+                    if not dialog.exec():
+                        return
+                    start, end = dialog.range()
+            except (OSError, ValueError, RuntimeError) as exc:
+                QMessageBox.critical(self, "Cannot analyze the whole file", str(exc))
+                return
+            self._active_job = AnalysisJob(lambda cancellation, progress: analyze_whole_file(
+                source, request.pipeline_config, start=start, end=end, cancellation=cancellation, progress=progress)).start()
+            self.open_btn.setEnabled(False)
+            self._show_running(f"Analysis: whole file {request.path.name}")
 
         def cancel_active_analysis(self) -> None:
             if self._active_job is not None and not self._active_job.done:
@@ -587,7 +774,9 @@ if HAS_QT:
             self._job_timer.stop()
             self.open_btn.setEnabled(True)
             self.demo_btn.setEnabled(True)
+            self.sample_btn.setEnabled(True)
             self.cancel_btn.setEnabled(False)
+            self.whole_file_btn.setEnabled(self._opened_request is not None)
 
         def _poll_analysis_job(self) -> None:
             job = self._active_job
@@ -610,6 +799,12 @@ if HAS_QT:
                 self.job_status.setText("Analysis: failed")
                 QMessageBox.critical(self, "Analysis failed", f"{type(exc).__name__}: {exc}")
                 return
+            if isinstance(outcome, WholeFileResult):
+                stopped = outcome.execution_status.name == "CANCELLED"
+                self.job_status.setText("Whole file: stopped, partial result" if stopped else "Whole file: completed")
+                self.whole_file_window = WholeFileDialog(outcome.report, self)
+                self.whole_file_window.show()
+                return
             if outcome.execution_status.name == "CANCELLED":
                 self.job_status.setText("Analysis: cancelled")
                 return
@@ -623,6 +818,8 @@ if HAS_QT:
                 self.job_status.setText("Analysis: GUI contract mismatch")
                 QMessageBox.critical(self, "GUI Pipeline Contract", str(exc))
                 return
+            self._opened_request = outcome.request
+            self.whole_file_btn.setEnabled(True)
             self.job_progress.setValue(100)
             self.job_status.setText("Analysis: completed")
 
@@ -630,8 +827,7 @@ if HAS_QT:
             import numpy as np
             try:
                 from scipy.io import wavfile
-                _, data = wavfile.read(path, mmap=False)
-                data = np.asarray(data)
+                _, data = wavfile.read(path, mmap=True)
                 if data.ndim != 2 or data.shape[1] != 2 or len(data) == 0:
                     return "unable to analyze"
                 data = data[:4096].astype(np.float64)
@@ -661,7 +857,7 @@ if HAS_QT:
                 path_lower = path.lower()
                 if path_lower.endswith(".wav"):
                     from scipy.io import wavfile
-                    _, wav_samples = wavfile.read(path, mmap=False)
+                    _, wav_samples = wavfile.read(path, mmap=True)
                     channels = 1 if wav_samples.ndim == 1 else wav_samples.shape[1]
                     
                     mode = "unresolved"

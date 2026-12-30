@@ -1,7 +1,6 @@
 # SIH26147 Signal Analysis
 
-An offline signal-recording analysis prototype for complex IQ, WAV, and SigMF
-files. The application combines a Python/Qt interface and orchestration layer
+An offline analyzer for radio recordings: complex IQ, WAV, and SigMF files. The application combines a Python/Qt interface and orchestration layer
 with a C++20/pybind11 DSP and decoding core. Analysis produces ranked modulation
 hypotheses, synchronization/demodulation evidence, configured FEC results, and
 frame candidates. A completed stage or receiver lock does not by itself prove
@@ -13,28 +12,28 @@ are described separately in [plan.md](plan.md) and [prd.md](prd.md).
 
 ## Install
 
-Use Python 3.10+ and [uv](https://docs.astral.sh/uv/). The optional extras add
-the GUI, tests, and experimental ML trainer:
+Use Python 3.10+ and [uv](https://docs.astral.sh/uv/). A C++20 compiler is
+needed to build the native module:
 
 ```bash
-uv sync --extra gui --extra test --extra ml
+uv sync --extra gui
+uv run sih26147 --sample --output text
+uv run sih26147-gui
 ```
 
-Normal GUI, CLI, and Demo imports also require a GNU Radio Python runtime. GNU
-Radio is deliberately installed separately from the application environment;
-install a compatible GNU Radio distribution for the host and confirm its
-Python can import `gnuradio`. If runtime discovery does not find it, point the
-application at that interpreter:
+The second command decodes a sample recording that comes with the application.
+Continue with the [user guide](docs/user_guide.md). See also the
+[supported signals](docs/supported_signals.md) and the
+[meaning of each status](docs/status_labels.md). For development, add
+`--extra test`; the experimental ML trainer needs `--extra ml`.
+
+GNU Radio is optional. It is used only for the preprocessing options (frequency
+translation, filter, resampler) and for some tests. If it is installed but not
+found, name its Python interpreter:
 
 ```bash
 SIH_GNURADIO_PYTHON=/path/to/gnuradio/python uv run sih26147 capture.sigmf-meta
 ```
-
-The application routes imports through a GNU Radio File Source → optional
-frequency translation/filter/resampler → File Sink flowgraph before analysis.
-With no configured transform it is a pass-through graph. GNU Radio is required
-for ordinary processing; the native reader/source APIs remain available for
-their direct bounded-source workflows.
 
 On CUDA 13 systems, install the optional GPU extra with `uv sync --extra gpu`.
 The CPU backend remains the default. See [GPU acceleration](docs/gpu_acceleration.md)
@@ -67,14 +66,20 @@ uv run sih26147 capture.cf32 --raw-dtype complex64 --sample-rate-hz 2000000 \
   --gnuradio-output-rate-hz 10000 --gnuradio-lowpass-cutoff-hz 4500
 ```
 
+Analyze a whole file of any size, with checked frames and a resumable journal:
+
+```bash
+uv run sih26147 capture.sigmf-meta --whole-file --frame-profiles profiles.json
+```
+
 For more CLI options, run `uv run sih26147 --help`. JSON output includes
 versioned run metadata and coverage/execution information; it omits sample
 buffers and Demo ground truth.
 
 ## Demo screenshots
 
-These captures show example application outputs. Hypothesis scores are ranking
-scores, not calibrated probabilities; receiver lock does not verify bit mapping
+These captures were made with an earlier version. Scores only rank the
+hypotheses; the newer confidence column estimates how often such an answer is right; receiver lock does not verify bit mapping
 or payload. Click any image to open its full-resolution version.
 
 ### QPSK WAV
@@ -132,8 +137,6 @@ cmake --build build/native-tests --config Release
 ctest --test-dir build/native-tests -C Release --output-on-failure
 ```
 
-The focused commands above do not imply the full release gates have passed.
-The frozen 10,000-window suite's historical zero-confirmed-frame gate failed;
-post-mitigation S6/full-suite reruns, Windows execution, representative real-RF
-validation, and full ordinary-workflow 1-GB processing are still outstanding.
-See [progress.md](progress.md) and [known limitations](KNOWN_LIMITATIONS.md).
+Results of the latest checks, and what is still open, are in
+[progress.md](progress.md) and [known limitations](KNOWN_LIMITATIONS.md). In short:
+no Windows package has been tried yet, and two real transmitters have been decoded.

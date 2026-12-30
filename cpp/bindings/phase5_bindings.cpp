@@ -57,7 +57,7 @@ void bind_phase5(py::module_& module) {
         .def_readwrite("reflect_input", &CrcConfig::reflect_input).def_readwrite("reflect_output", &CrcConfig::reflect_output)
         .def_readwrite("xor_output", &CrcConfig::xor_output);
     py::class_<ReedSolomonConfig>(module, "ReedSolomonConfig")
-        .def(py::init<>()).def_readwrite("n", &ReedSolomonConfig::n).def_readwrite("k", &ReedSolomonConfig::k);
+        .def(py::init<>()).def_readwrite("n", &ReedSolomonConfig::n).def_readwrite("k", &ReedSolomonConfig::k).def_readwrite("ccsds", &ReedSolomonConfig::ccsds);
     py::class_<ReedSolomonResult>(module, "NativeReedSolomonResult")
         .def_property_readonly("decoded_bytes", [](const ReedSolomonResult& result) { return vector_view(result.decoded_bytes); })
         .def_readonly("success", &ReedSolomonResult::success).def_readonly("corrected_symbols", &ReedSolomonResult::corrected_symbols)

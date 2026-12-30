@@ -1,0 +1,8 @@
+[
+  {
+    "header_name": "CCSDS_ASM_32",
+    "payload_bytes": 32,
+    "crc_name": "CRC-16/CCITT-FALSE",
+    "scrambler": "CCSDS_8"
+  }
+]

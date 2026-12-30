@@ -23,6 +23,13 @@ def _enum_to_str(obj: Any) -> Any:
         return arr
     return obj
 
+class _ProgressLine:
+    """Progress of a long job on one line of the terminal."""
+
+    def update(self, done: int, total: int) -> None:
+        print(f"\r{done}/{total} pieces", end="\n" if done >= total else "", file=sys.stderr, flush=True)
+
+
 def run_cli():
     """
         Entry point for the CLI.
@@ -35,8 +42,12 @@ def run_cli():
             print("ERROR: GUI modules imported in CLI mode!", file=sys.stderr)
             sys.exit(1)
             
-    parser = argparse.ArgumentParser(description="Signal Analysis MVP Headless CLI")
-    parser.add_argument("input", help="Path to input file or directory")
+    from .release import SAMPLE, application_version
+
+    parser = argparse.ArgumentParser(description="Find the signal in a recording, demodulate it, and decode its frames")
+    parser.add_argument("input", nargs="?", help="Path to input file or directory")
+    parser.add_argument("--sample", action="store_true", help="Decode the sample recording that comes with the application")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {application_version()}")
     parser.add_argument("--output", choices=["json", "text"], default="json", help="Output format")
     parser.add_argument("--wav-stereo-mode", choices=["unresolved", "stereo_real", "stereo_iq"], default="unresolved", help="Stereo interpretation for WAV files")
     parser.add_argument("--raw-dtype", help="Raw IQ dtype (required for a raw input)")
@@ -44,36 +55,48 @@ def run_cli():
     parser.add_argument("--raw-endian", choices=["little", "big"], default="little", help="Raw IQ byte order")
     parser.add_argument("--sample-rate-hz", type=float, default=10_000.0, help="Raw IQ sample rate in Hz (default: 10000; recorded as an assumption)")
     parser.add_argument("--sample-rate-status", choices=["assumed", "known"], default="assumed", help="Whether the supplied raw sample rate is an assumption or acquisition metadata")
-    parser.add_argument("--gnuradio-preprocess", action="store_true", help="Apply configured GNU Radio frequency/filter/resampling settings; GNU Radio pass-through is otherwise used by default")
+    parser.add_argument("--gnuradio-preprocess", action="store_true", help="Shift, filter or resample with GNU Radio before the analysis (needs GNU Radio)")
     parser.add_argument("--gnuradio-output-rate-hz", type=float, default=10_000.0, help="GNU Radio output sample rate in Hz (default: 10000)")
     parser.add_argument("--gnuradio-frequency-shift-hz", type=float, default=0.0, help="GNU Radio frequency translation in Hz before analysis")
     parser.add_argument("--gnuradio-lowpass-cutoff-hz", type=float, help="Optional GNU Radio low-pass cutoff in Hz before resampling")
     parser.add_argument("--center-frequency-hz", type=float, default=0.0, help="Raw IQ center frequency in Hz")
-    parser.add_argument("--fec-profile", default="UNCODED", help="Explicit FEC profile for the production pipeline")
+    parser.add_argument("--fec-profile", default="UNCODED", help="Explicit FEC profile, such as UNCODED, CONVOLUTIONAL_K7_R12 or CCSDS_K7_RS_255_223")
+    parser.add_argument("--ccsds-scrambler", choices=["detect", "on", "off"], default="detect", help="Scrambler of a CCSDS profile, when it is known")
+    parser.add_argument("--convolutional-rate", choices=["1/2", "2/3", "3/4", "5/6", "7/8", "detect"], default="1/2", help="Rate of the K=7 code, for profiles that contain it")
     parser.add_argument("--compute-backend", choices=["cpu", "auto", "gpu"], default="cpu", help="GPU uses implemented CUDA stages; unavailable profiles remain explicit and GPU never silently downgrades")
     parser.add_argument(
         "--frame-profiles",
         type=Path,
         help="JSON file containing explicit frame profiles for fixed-boundary CRC verification",
     )
+    whole = parser.add_argument_group("whole-file analysis")
+    whole.add_argument("--whole-file", action="store_true", help="Decode every active part of the recording, not only its start")
+    whole.add_argument("--start", type=int, default=0, help="First sample of the part to analyze")
+    whole.add_argument("--end", type=int, help="Sample after the last one to analyze (default: end of file)")
+    whole.add_argument("--resume", type=Path, help="Progress file. A stopped job started again with the same file and settings goes on where it was")
+    whole.add_argument("--workers", type=int, help="Pieces to analyze at the same time (default: up to 4)")
     args = parser.parse_args()
+    if args.sample:
+        args.input, args.wav_stereo_mode, args.whole_file = str(SAMPLE), "stereo_iq", True
+        args.frame_profiles = SAMPLE.with_name("sample_profiles.json")
+    if args.input is None:
+        parser.error("give a recording, or --sample")
     
     # We defer these imports so we don't accidentally import GUI stuff at module load
+    from .framing import read_frame_profiles
     from .loaders import RawIQConfig
     from .models import MetadataStatus
     from .gnuradio import GNUradioPreprocessConfig
     from .release import build_run_metadata
-    from .workflow import AnalysisRequest, run_production_analysis
+    from .workflow import AnalysisRequest, open_recording_source, run_production_analysis
     
     input_path = Path(args.input)
     frame_profiles = None
     if args.frame_profiles is not None:
         try:
-            frame_profiles = json.loads(args.frame_profiles.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
+            frame_profiles = read_frame_profiles(args.frame_profiles)
+        except (OSError, ValueError) as exc:
             parser.error(f"cannot read --frame-profiles: {exc}")
-        if not isinstance(frame_profiles, list) or not all(isinstance(item, dict) for item in frame_profiles):
-            parser.error("--frame-profiles must contain a JSON list of profile objects")
     files_to_process = []
     
     if input_path.is_dir():
@@ -111,18 +134,30 @@ def run_cli():
                     frequency_shift_hz=args.gnuradio_frequency_shift_hz,
                     lowpass_cutoff_hz=args.gnuradio_lowpass_cutoff_hz,
                 )
-            outcome = run_production_analysis(AnalysisRequest(
+            request = AnalysisRequest(
                 path=fpath,
                 wav_stereo_mode=args.wav_stereo_mode,
                 raw_iq_config=raw_config,
                 gnuradio_preprocess=gnuradio_preprocess,
                 pipeline_config={
                     "fec_profile": args.fec_profile,
+                    "ccsds": {"scrambled": {"on": True, "off": False}.get(args.ccsds_scrambler)},
+                    "convolutional_rate": args.convolutional_rate,
                     "compute_backend": args.compute_backend,
                     **({"frame_profiles": frame_profiles} if frame_profiles is not None else {}),
                 },
                 origin="cli",
-            ))
+            )
+            if args.whole_file:
+                from .whole_file import analyze_whole_file
+
+                if gnuradio_preprocess is not None:
+                    raise ValueError("--whole-file reads the recording directly and cannot use --gnuradio-preprocess")
+                results[str(fpath)] = analyze_whole_file(
+                    open_recording_source(request), request.pipeline_config, start=args.start, end=args.end,
+                    resume=args.resume, workers=args.workers, progress=_ProgressLine() if sys.stderr.isatty() else None).report
+                continue
+            outcome = run_production_analysis(request)
             pipe_res = outcome.pipeline_result
             if pipe_res is None:
                 raise RuntimeError(f"analysis did not complete: {outcome.execution_status.value}")
@@ -155,6 +190,10 @@ def run_cli():
             print(f"--- {f} ---")
             if "error" in res:
                 print(f"Error: {res['error']}")
+            elif "coverage" in res:
+                from .whole_file import describe
+
+                print(describe(res))
             else:
                 print(f"Hypothesis: {res.get('hypothesis_status')}")
                 if res.get('top_hypothesis'):

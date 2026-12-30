@@ -16,9 +16,9 @@ def test_committed_t2_manifest_record_validates_without_local_binary():
     assert len(captures) == 1
     record = captures[0]
     assert record['tier'] == 'T2'
-    assert record['format'] == 'SIGMF'
+    assert record['format'] == 'WAV' and record['import_config']['stereo_mode'] == 'stereo_iq'
     assert record['split'] in {'calibration', 'heldout'}
-    assert record['sha256'] == record['import_config']['metadata_sidecar_sha256']
+    assert len(record['import_config']['metadata_sidecar_sha256']) == 64
     assert len(record['import_config']['data_sidecar_sha256']) == 64
 
 def test_unknown_truth_is_not_misreported_as_an_unsupported_negative(tmp_path):
@@ -31,9 +31,9 @@ def test_unknown_truth_is_not_misreported_as_an_unsupported_negative(tmp_path):
     corpus = tmp_path / 'corpus'; corpus.mkdir()
     manifest_path = corpus / 'manifest.json'
     manifest_path.write_text(json.dumps(manifest))
-    (corpus / 'truth.json').write_text(json.dumps({'schema_version': 1, 'captures': {
-        record['capture_id']: json.loads(Path('corpus/truth/truth.json').read_text())['captures'][record['capture_id']]
-    }}))
+    truth = json.loads(Path('corpus/truth/truth.json').read_text())['captures'][record['capture_id']]
+    truth.update(family='UNKNOWN', supported_by_engine=False)
+    (corpus / 'truth.json').write_text(json.dumps({'schema_version': 1, 'captures': {record['capture_id']: truth}}))
     report = evaluate(manifest_path, tier='T2', split='calibration', output_dir=tmp_path / 'reports', allow_missing=True)
     assert report['metrics']['family_accuracy']['n'] == 0
     assert report['metrics']['high_confidence_wrong_unsupported']['n'] == 0

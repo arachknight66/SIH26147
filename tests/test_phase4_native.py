@@ -151,7 +151,7 @@ def test_fsk_correlator_profiles_recover_declared_tone_mapping(states):
     result = demodulate(samples, config=config)
     assert result.acquisition_status.name == "LOCKED"
     # The first averaged frequency interval starts at the next symbol; sample offsets make this explicit.
-    first_symbol = int((result.sample_offsets[0] + 1) // 4)
+    first_symbol = round((result.sample_offsets[0] + 1) / 4)
     width = int(np.log2(states))
     expected = []
     for choice in choices[first_symbol : first_symbol + len(result.symbols)]:
@@ -159,7 +159,7 @@ def test_fsk_correlator_profiles_recover_declared_tone_mapping(states):
     np.testing.assert_array_equal(result.hard_bits, np.asarray(expected, np.uint8))
 
 
-@pytest.mark.parametrize("profile", ["GMSK", "GFSK", "CPM", "PI4-DQPSK"])
+@pytest.mark.parametrize("profile", ["CPM", "PI4-DQPSK"])
 def test_specialized_profiles_fail_explicitly_until_implemented(profile):
     samples, _ = _linear_fixture("BPSK", 444)
     config = _receiver_config(profile)
@@ -196,7 +196,7 @@ def test_msk_uses_frequency_receiver():
     config = _receiver_config("MSK", phase_reference=False)
     result = demodulate(np.ascontiguousarray(samples, dtype=np.complex64), config=config)
     assert result.acquisition_status.name == "LOCKED"
-    first_symbol = int((result.sample_offsets[0] + 1) // 4)
+    first_symbol = round((result.sample_offsets[0] + 1) / 4)
     expected = bits[first_symbol : first_symbol + result.hard_bits.size]
     assert np.mean(result.hard_bits != expected) < 0.01
 

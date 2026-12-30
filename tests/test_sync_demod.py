@@ -147,18 +147,16 @@ def test_multi_hypothesis_arbitration():
     hyp_8psk = make_hypothesis("8PSK", sps)
     hyp_8psk = ModulationHypothesis(hyp_8psk.label, HypothesisStatus.AMBIGUOUS, 1.0, "HIGH", hyp_8psk.candidate_parameters, {}, [])
     
+    # The ranking comes from the signal-type evidence, so the first type that locks is the answer.
     results = attempt_synchronization_multi_hypothesis(rec, [hyp_qpsk, hyp_8psk], {})
-    
-    assert len(results) == 2
-    # QPSK should lock cleanly
-    res_qpsk = next(r for r in results if r.source_hypothesis_label == "QPSK")
-    assert res_qpsk.hypothesis_confirmed
-    
-    # An 8-PSK point set contains a rotated QPSK subset, so EVM can tie.  The
-    # upstream Phase 3 evidence resolves model order; the receiver must not make
-    # the correct configured hypothesis fit worse.
-    res_8psk = next(r for r in results if r.source_hypothesis_label == "8PSK")
-    assert res_qpsk.sync_result.evm_percent <= res_8psk.sync_result.evm_percent + 1e-9
+    assert [r.source_hypothesis_label for r in results] == ["QPSK"]
+    assert results[0].hypothesis_confirmed
+
+    # A type that does not lock gives way to the next one.
+    hyp_wrong = ModulationHypothesis("256-QAM", HypothesisStatus.AMBIGUOUS, 1.0, "HIGH", hyp_qpsk.candidate_parameters, {}, [])
+    results = attempt_synchronization_multi_hypothesis(rec, [hyp_wrong, hyp_qpsk], {})
+    assert [r.source_hypothesis_label for r in results] == ["QPSK", "256-QAM"]
+    assert results[0].hypothesis_confirmed and not results[1].hypothesis_confirmed
 
 def test_mapping_regression():
     from signal_analysis.demodulation import psk_qam_demodulate

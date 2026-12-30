@@ -22,6 +22,8 @@ def test_pipeline_early_termination_unknown_signal():
     
     # Hypothesis stage ran
     assert res.hypothesis_status == PipelineStageStatus.COMPLETED
+    assert res.top_hypothesis is None
+    assert "SYMBOL_RATE_UNRESOLVED" in [diagnostic.code for diagnostic in res.diagnostics]
     
     # Sync and downstream should NOT have run
     assert res.sync_status == PipelineStageStatus.NOT_ATTEMPTED

@@ -25,7 +25,10 @@ add_library(sih_core STATIC
     cpp/src/dsp/preprocessing.cpp
     cpp/src/dsp/spectral.cpp
     cpp/src/estimation/analysis.cpp
+    cpp/src/estimation/modulation.cpp
+    cpp/src/estimation/symbol_rate.cpp
     cpp/src/receiver/receiver.cpp
+    cpp/src/receiver/tracking.cpp
     cpp/src/bitstream/bitstream.cpp
     cpp/src/fec/viterbi.cpp
     cpp/src/io/recording_source.cpp

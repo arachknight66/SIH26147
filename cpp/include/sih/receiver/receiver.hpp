@@ -69,4 +69,12 @@ private:
     std::span<const std::complex<float>> samples,
     const ReceiverConfig& config);
 
+// Points and bit labels of a PSK or QAM type; both empty for any other type.
+struct ConstellationMap {
+    std::vector<std::complex<double>> points;
+    std::vector<std::vector<std::uint8_t>> bits;
+};
+
+[[nodiscard]] ConstellationMap constellation_map(const std::string& modulation);
+
 }  // namespace sih::receiver

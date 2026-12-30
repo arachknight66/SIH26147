@@ -7,10 +7,13 @@ from signal_analysis.native import new_cancellation_token
 from signal_analysis.workflow import AnalysisRequest, WorkflowStatus, run_production_analysis
 
 
-def _write_iq_wav(path):
+def _write_iq_wav(path, *, modulated=False):
     n = 4096
     t = np.arange(n, dtype=np.float32)
-    samples = np.column_stack((np.cos(0.12 * t), np.sin(0.12 * t)))
+    phase = 0.12 * t
+    if modulated:
+        phase = phase + np.repeat(np.random.default_rng(6).integers(4, size=n // 8), 8) * np.pi / 2
+    samples = np.column_stack((np.cos(phase), np.sin(phase)))
     with wave.open(str(path), "wb") as handle:
         handle.setnchannels(2)
         handle.setsampwidth(2)
@@ -34,7 +37,7 @@ def test_production_workflow_loads_and_analyzes_wav(tmp_path):
 def test_renaming_capture_does_not_change_production_analysis(tmp_path):
     original = tmp_path / "ordinary_capture.wav"
     renamed = tmp_path / "looks_like_a_demo_fixture.wav"
-    _write_iq_wav(original)
+    _write_iq_wav(original, modulated=True)
     renamed.write_bytes(original.read_bytes())
 
     first = run_production_analysis(AnalysisRequest(original, wav_stereo_mode="stereo_iq"))

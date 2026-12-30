@@ -4,8 +4,8 @@
   "captures": [
     {
       "capture_id": "zenodo-13371136-intelsat37e-gr4-packet-modem",
-      "path": "data/zenodo-13371136-intelsat37e/gr4-packet-modem-intelsat37e-test.sigmf-meta",
-      "sha256": "5127e2a0f6e41ef9553049d492860a3dbbb44eb790141ec83536d7570c8c323c",
+      "path": "data/zenodo-13371136-intelsat37e/gr4-packet-modem-intelsat37e-test.wav",
+      "sha256": "6056aefe9403868c11cce5400920c889ee949f056e1f35887107f83da0658613",
       "tier": "T2",
       "source_description": "Real over-the-air IQ downlink recording of a gr4-packet-modem test through the Intelsat 37e C-band transponder, published by Daniel Estévez on Zenodo record 13371136 (DOI 10.5281/zenodo.13371136).",
       "license": {
@@ -27,9 +27,10 @@
         "value": 500,
         "status": "KNOWN"
       },
-      "format": "SIGMF",
+      "format": "WAV",
       "import_config": {
-        "sigmf_datatype": "cf32_le",
+        "stereo_mode": "stereo_iq",
+        "source_sigmf_datatype": "cf32_le",
         "metadata_sidecar_sha256": "5127e2a0f6e41ef9553049d492860a3dbbb44eb790141ec83536d7570c8c323c",
         "data_sidecar_sha256": "dd15c23fd5d0c1fea1f593b3b5385e081401cfa55e9f2f958b3bfa4549932292",
         "publisher_data_md5": "a65e7711b5a00b4a17274b5d990494ea"
@@ -43,7 +44,7 @@
         "rule": "first_hex_nibble_lt_8_calibration"
       },
       "truth_ref": "corpus/truth/truth.json",
-      "notes": "Zenodo publisher checksums verified on 2026-09-29: metadata MD5 39ed325374b8bd7e33626aad7a0db371; data MD5 a65e7711b5a00b4a17274b5d990494ea. The manifest hash is for the SigMF metadata file used by the production loader; the data-sidecar SHA-256 is recorded separately. Real capture provenance alone does not provide independent modulation, symbol-rate, SNR, FEC, or bit truth. It is T2 evidence infrastructure only and is not used to claim a PRD gate pass."
+      "notes": "The project keeps this capture as a two-channel float WAV (I, Q). On 2026-12-29 its sample bytes were checked against data_sidecar_sha256, so the WAV holds exactly the published SigMF samples. The manifest hash is for the WAV that the production loader reads; the SigMF hashes identify the original. Modulation and symbol rate come from the author's description of the test, not from this project's analyzer. Transmitted bits are not available. One capture is not representative evidence and is not used to claim a PRD gate pass."
     }
   ]
 }

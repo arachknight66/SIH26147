@@ -1,0 +1,37 @@
+name: Wrong result
+description: The application named a signal wrongly, decoded it wrongly, or missed it.
+body:
+  - type: markdown
+    attributes:
+      value: The report holds the path of your file and the decoded payloads. Read it before you post it.
+  - type: textarea
+    id: truth
+    attributes:
+      label: What was the signal really, and how do you know?
+      placeholder: QPSK at 125 symbols per second; the operator publishes the format at ...
+    validations:
+      required: true
+  - type: textarea
+    id: shown
+    attributes:
+      label: What did the application show?
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Report
+      description: The saved report, or the output of the command line.
+      render: json
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `sih26147 --version`
+    validations:
+      required: true
+  - type: input
+    id: recording
+    attributes:
+      label: Recording
+      description: A link, if you may share it.
