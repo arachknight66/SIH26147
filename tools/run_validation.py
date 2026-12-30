@@ -53,6 +53,7 @@ def main() -> None:
         check = _run(command, environment)
         report["checks"].append(check)
         if check["returncode"] != 0:
+            print(check["stdout"], check["stderr"], sep="\n")
             break
     report["passed"] = all(check["returncode"] == 0 for check in report["checks"])
     output = args.output if args.output.is_absolute() else ROOT / args.output

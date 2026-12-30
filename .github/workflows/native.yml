@@ -54,5 +54,12 @@ jobs:
         run: cmake --preset native-sanitized && cmake --build --preset native-sanitized
       - name: Run sanitizer native tests
         run: ctest --preset native-sanitized
+      - name: Install Qt runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 \
+            libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 libxcb-xkb1 \
+            libdbus-1-3 libfontconfig1 libglib2.0-0
       - name: Run release integration checks
         run: uv run --extra test --extra gui python tools/run_validation.py --quick --skip-native
